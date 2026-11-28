@@ -40,7 +40,10 @@ First, clone the repo:
 ```bash
 git clone https://github.com/mongodb-developer/mongodb-kafka-flink-realtime-agentic-ai.git
 cd mongodb-kafka-flink-realtime-agentic-ai
+cp .env.example .env
 ```
+
+Open `.env` and fill in any credentials you already have. The deploy wizard prompts for missing values and saves them back to `.env`.
 
 Run the deployment script:
 
