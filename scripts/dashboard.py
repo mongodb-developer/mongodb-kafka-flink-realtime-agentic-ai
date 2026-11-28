@@ -2934,7 +2934,7 @@ def _run_dashboard() -> None:
         sys.exit(1)
 
     st.set_page_config(
-        page_title="Streaming Agents | MongoDB + Confluent",
+        page_title="Real-Time Agentic AI with MongoDB Atlas",
         page_icon="https://www.mongodb.com/assets/images/global/favicon.ico",
         layout="wide",
     )
@@ -2953,7 +2953,7 @@ def _run_dashboard() -> None:
     except Exception:
         pass  # overlay is additive — never block the dashboard (INV-001)
 
-    # Header with MongoDB + Confluent logos
+    # Header with MongoDB branding
     st.markdown(
         """
         <div style="display:flex;align-items:center;gap:24px;margin-bottom:8px;">

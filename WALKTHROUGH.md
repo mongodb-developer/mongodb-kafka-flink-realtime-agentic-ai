@@ -1,6 +1,6 @@
 # Atlas-Enhanced Agentic Fleet Management: Walkthrough
 
-This walkthrough guides you through the full streaming agents pipeline: real-time anomaly detection, RAG enrichment with Vector Search, autonomous agent dispatch, and bidirectional data flow between Confluent Cloud and MongoDB Atlas.
+This walkthrough guides you through the full real-time agent pipeline with MongoDB Atlas as the agent's operational state, context and action log, fed by Kafka and Flink on Confluent Cloud.
 
 ### What This Demo Showcases
 
@@ -38,8 +38,8 @@ Once software is installed, you'll need:
 First, clone the repo:
 
 ```bash
-git clone https://github.com/mongodb-partners/mongodb-confluent-streaming-agents-qs.git
-cd mongodb-confluent-streaming-agents-qs
+git clone https://github.com/mongodb-developer/mongodb-kafka-flink-realtime-agentic-ai.git
+cd mongodb-kafka-flink-realtime-agentic-ai
 ```
 
 Run the deployment script:

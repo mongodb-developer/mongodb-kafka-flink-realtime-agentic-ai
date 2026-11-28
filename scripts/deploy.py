@@ -477,12 +477,12 @@ def _banner() -> None:
     if HAS_RICH:
         _console.print(
             Panel.fit(
-                f"  Streaming Agents Quickstart  ·  Deploy Script  ·  v{VERSION}  ",
+                f"  Real-Time Agentic AI  ·  Deploy Script  ·  v{VERSION}  ",
                 border_style="bright_blue",
             )
         )
     else:
-        content = f"  Streaming Agents Quickstart  ·  Deploy Script  ·  v{VERSION}  "
+        content = f"  Real-Time Agentic AI  ·  Deploy Script  ·  v{VERSION}  "
         w = len(content)
         print("+" + "=" * w + "+")
         print(f"|{content}|")

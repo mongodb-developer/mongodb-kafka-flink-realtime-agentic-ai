@@ -1,14 +1,16 @@
 # Architecture
 
-This document explains the system design, why specific technologies were chosen, and how data flows through the streaming agents pipeline.
+This document explains the system design, why specific technologies were chosen, and how data flows through the real-time agent pipeline.
+
+> **Preview status:** `AI_RUN_AGENT` and `VECTOR_SEARCH_AGG` have been in Open Preview on Confluent Cloud. Check Confluent's documentation for current availability and syntax before deploying in a new environment.
 
 ## System Overview
 
-The streaming agents quickstart implements a real-time, closed-loop autonomous system: it detects demand surges, understands their cause, and takes corrective action, all without human intervention. The system operates on three planes:
+This project implements a real-time, closed-loop autonomous system: it detects demand surges, understands their cause, and takes corrective action, all without human intervention. MongoDB Atlas is the agent's ground truth. The system operates on three planes:
 
 1. **Data Plane:** Kafka topics carry ride requests, traffic aggregates, anomalies, and dispatch actions as continuous streams
 2. **Compute Plane:** Flink SQL processes streams with windowed aggregation, ML anomaly detection, vector search, LLM inference, and agent tool calling
-3. **Storage Plane:** MongoDB Atlas persists zone traffic, anomalies, dispatch logs, and the vector knowledge base
+3. **Data and Context Plane:** MongoDB Atlas stores zone traffic, anomalies, fleet state, vector context, dispatch logs, and the tool-backed operational state used by the MongoDB MCP Server
 
 ## Why This Is Agentic
 
@@ -93,16 +95,7 @@ If dispatch waited for enrichment, every anomaly would take 20-50 seconds before
 
 ## Component Architecture
 
-### Confluent Cloud (Compute + Transport)
-
-| Component | Purpose |
-|-----------|---------|
-| Kafka Cluster | 8 topics carrying all pipeline data |
-| Flink Compute Pool | 50 CFU max, runs all SQL statements |
-| Schema Registry | Avro schemas for all topics |
-| Flink Connections | Bedrock LLM, MongoDB (vector search + MCP), Voyage AI |
-
-### MongoDB Atlas (Storage + Intelligence)
+### MongoDB Atlas (Operational state, context and action log)
 
 | Component | Purpose |
 |-----------|---------|
@@ -112,8 +105,17 @@ If dispatch waited for enrichment, every anomaly would take 20-50 seconds before
 | `analytics.zone_anomalies` | Detected anomalies (synthesized reason first, then RAG reason + evidence chunks merged in when enrichment completes) |
 | `fleet.dispatch_log` | Agent dispatch actions with summaries (via ASP) |
 | Atlas Vector Search | `vector_index` on `events.knowledge_base` (queried from Flink via the `documents_vectordb` table) for RAG |
-| Atlas Stream Processing | 5 processors for bidirectional data flow |
+| Atlas Stream Processing | 5 processors for Kafka-to-Atlas ingestion and Atlas-to-Kafka event publication |
 | Voyage AI | Embedding generation (1024-dim, `voyage-4` model) |
+
+### Kafka and Flink on Confluent Cloud (Transport and stream compute)
+
+| Component | Purpose |
+|-----------|---------|
+| Kafka Cluster | 8 topics carrying all pipeline data |
+| Flink Compute Pool | 50 CFU max, runs all SQL statements |
+| Schema Registry | Avro schemas for all topics |
+| Flink Connections | Bedrock LLM, MongoDB (vector search + MCP), Voyage AI |
 
 ### MCP Server (Tool Execution)
 
