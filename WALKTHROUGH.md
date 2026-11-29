@@ -43,9 +43,11 @@ First, clone the repo:
 git clone https://github.com/mongodb-developer/mongodb-kafka-flink-realtime-agentic-ai.git
 cd mongodb-kafka-flink-realtime-agentic-ai
 cp .env.example .env
+confluent login
 ```
 
 Open `.env` and fill in any credentials you already have. The deploy wizard prompts for missing values and saves them back to `.env`.
+Run `confluent login` once on this machine. It opens a browser SSO flow and saves the CLI session used by the deploy preflight.
 
 Run the deployment script:
 
