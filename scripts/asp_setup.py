@@ -661,6 +661,7 @@ def ensure_connections(
 REQUIRED_KAFKA_TOPICS = [
     "event_documents",
     "completed_actions",
+    "anomalies_enriched",
     "zone_traffic_sink",
     "anomalies_sink",
 ]

@@ -379,6 +379,7 @@ class TestKafkaTopicPreCreation:
 
         assert "event_documents" in REQUIRED_KAFKA_TOPICS
         assert "completed_actions" in REQUIRED_KAFKA_TOPICS
+        assert "anomalies_enriched" in REQUIRED_KAFKA_TOPICS
 
     def test_ensure_kafka_topics_is_callable(self):
         """TC-ASP-015b: ensure_kafka_topics function exists."""
@@ -757,7 +758,7 @@ class TestKafkaTopicPreCreationExtended:
     """Tests for REQUIRED_KAFKA_TOPICS including new pipeline topics."""
 
     def test_required_topics_include_sink_topics(self):
-        """TC-KT-001: REQUIRED_KAFKA_TOPICS includes zone_traffic_sink and anomalies_sink."""
+        """TC-KT-001: REQUIRED_KAFKA_TOPICS includes all ASP source/sink topics."""
         from scripts.asp_setup import REQUIRED_KAFKA_TOPICS
 
         assert (
@@ -769,6 +770,7 @@ class TestKafkaTopicPreCreationExtended:
         # Verify existing topics still present
         assert "event_documents" in REQUIRED_KAFKA_TOPICS
         assert "completed_actions" in REQUIRED_KAFKA_TOPICS
+        assert "anomalies_enriched" in REQUIRED_KAFKA_TOPICS
 
 
 # ── TC-KT-REST-*: REST API-based topic pre-creation ──────────────────────────
