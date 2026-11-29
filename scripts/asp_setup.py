@@ -384,16 +384,14 @@ def ensure_connections(
     bootstrap_server: str,
     confluent_api_key: str,
     confluent_api_secret: str,
-    voyage_api_key: str,
     schema_registry_url: str = "",
     schema_registry_key: str = "",
     schema_registry_secret: str = "",
-    voyage_api_endpoint: str = VOYAGE_API_ENDPOINT_DEFAULT,
 ) -> None:
     """Register all connections in the ASP connection registry (idempotent).
 
-    Registers 5 base connections plus an optional Schema Registry connection
-    (6 total) when schema registry credentials are provided.  The Schema
+    Registers 4 base connections plus an optional Schema Registry connection
+    (5 total) when schema registry credentials are provided.  The Schema
     Registry connection is required for Pipelines 4 & 5 which consume
     Avro-serialized Kafka topics produced by Flink.
     """
@@ -432,15 +430,6 @@ def ensure_connections(
             "dbRoleToExecute": {
                 "role": "readWriteAnyDatabase",
                 "type": "BUILT_IN",
-            },
-        },
-        {
-            "name": "voyage_ai",
-            "type": "Https",
-            "url": voyage_api_endpoint,
-            "headers": {
-                "Authorization": f"Bearer {voyage_api_key}",
-                "Content-Type": "application/json",
             },
         },
         {
@@ -780,150 +769,6 @@ def ensure_kafka_topics(
 
 
 # -- Pipeline Definitions -----------------------------------------------------
-
-
-def _pipeline_event_knowledge_base() -> list:
-    """Pipeline 1: events.calendar -> Voyage AI embed -> events.knowledge_base"""
-    return [
-        {
-            "$source": {
-                "connectionName": "atlas_cluster",
-                "db": "events",
-                "coll": "calendar",
-                "config": {
-                    "fullDocument": "updateLookup",
-                    "fullDocumentOnly": True,
-                },
-            }
-        },
-        {
-            "$validate": {
-                "validator": {
-                    "$jsonSchema": {
-                        "bsonType": "object",
-                        "required": [
-                            "event_name",
-                            "zone",
-                            "description",
-                            "event_time_start",
-                        ],
-                        "properties": {
-                            "event_name": {"bsonType": "string"},
-                            "zone": {"bsonType": "string"},
-                            "description": {"bsonType": "string"},
-                            "event_time_start": {"bsonType": "date"},
-                        },
-                    }
-                },
-                "validationAction": "dlq",
-            }
-        },
-        {
-            # document_id is computed in Python at seed
-            # time (see _compute_document_id) and stored on the calendar doc.
-            # ASP doesn't support $regexReplace, and even standard MongoDB
-            # aggregation has no substitution operator, so streaming-time
-            # slug generation is structurally not possible. The pipeline
-            # here just promotes `description` to `chunk` for the embedding.
-            "$addFields": {
-                "chunk": "$description",
-            }
-        },
-        {
-            "$https": {
-                "connectionName": "voyage_ai",
-                "method": "POST",
-                "payload": [
-                    {
-                        "$replaceRoot": {
-                            "newRoot": {
-                                "model": "voyage-4",
-                                "input": ["$description"],
-                                "input_type": "document",
-                            }
-                        }
-                    }
-                ],
-                "as": "voyage_response",
-                "onError": "dlq",
-            }
-        },
-        {
-            "$addFields": {
-                "embedding": {
-                    "$getField": {
-                        "field": "embedding",
-                        "input": {"$arrayElemAt": ["$voyage_response.data", 0]},
-                    }
-                }
-            }
-        },
-        {
-            # guard against malformed Voyage responses
-            # producing null embeddings. If `data` is missing or empty,
-            # the extraction above yields null, which would silently
-            # land as a null-embedding doc — vector search then misses
-            # it forever. DLQ malformed docs so the operator can see
-            # the rate of upstream failures.
-            "$validate": {
-                "validator": {
-                    "$jsonSchema": {
-                        "bsonType": "object",
-                        "required": ["embedding"],
-                        "properties": {
-                            "embedding": {"bsonType": "array", "minItems": 1},
-                        },
-                    }
-                },
-                "validationAction": "dlq",
-            }
-        },
-        {
-            # stamp embedding provenance so future model rotations
-            # (e.g. voyage-4 -> voyage-5, 1024 -> 2048 dim) can incrementally
-            # re-embed by querying {embedding_model: {$ne: "voyage-5"}}.
-            "$addFields": {
-                # $$NOW is REJECTED by ASP $addFields
-                # ("Builtin variable '$$NOW' is not available") — it sent every
-                # doc to the DLQ. Use the per-document stream timestamp.
-                "embedded_at": "$_stream_meta.source.ts",
-                "embedding_model": "voyage-4",
-                "embedding_dim": 1024,
-                "schema_version": 1,
-            }
-        },
-        {
-            "$project": {
-                "document_id": 1,
-                "chunk": 1,
-                "embedding": 1,
-                "event_name": 1,
-                "event_time_start": 1,
-                "event_time_end": 1,
-                "venue": 1,
-                "expected_attendance": 1,
-                "zone": 1,
-                "event_type": 1,
-                "impact_level": 1,
-                "embedded_at": 1,
-                "embedding_model": 1,
-                "embedding_dim": 1,
-                "schema_version": 1,
-            }
-        },
-        {
-            "$merge": {
-                "into": {
-                    "connectionName": "atlas_cluster",
-                    "db": "events",
-                    "coll": "knowledge_base",
-                },
-                "on": "document_id",
-                "whenMatched": "replace",
-                "whenNotMatched": "insert",
-            }
-        },
-    ]
 
 
 def _pipeline_event_publication() -> list:
@@ -2538,11 +2383,9 @@ def run_asp_setup(
             bootstrap_server=confluent_bootstrap_server,
             confluent_api_key=confluent_api_key,
             confluent_api_secret=confluent_api_secret,
-            voyage_api_key=voyage_api_key,
             schema_registry_url=schema_registry_url,
             schema_registry_key=schema_registry_key,
             schema_registry_secret=schema_registry_secret,
-            voyage_api_endpoint=voyage_api_endpoint,
         )
 
         # Step 2b: Kafka topics
@@ -2894,11 +2737,9 @@ def main() -> None:
         bootstrap_server=args.confluent_bootstrap_server,
         confluent_api_key=args.confluent_api_key,
         confluent_api_secret=args.confluent_api_secret,
-        voyage_api_key=args.voyage_api_key,
         schema_registry_url=args.schema_registry_url,
         schema_registry_key=args.schema_registry_key,
         schema_registry_secret=args.schema_registry_secret,
-        voyage_api_endpoint=args.voyage_api_endpoint,
     )
 
     # Step 2b: Kafka topics (required by $emit before processors start)

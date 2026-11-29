@@ -68,7 +68,7 @@ The deploy script handles the complete setup in one pass:
 3. **Credentials:** Kafka and Schema Registry credentials are saved to `.env` for CLI tools
 4. **Atlas Stream Processing** is provisioned automatically after Terraform completes:
    - Creates an ASP stream processing instance (SP10)
-   - Registers connection entries (Kafka, Atlas cluster, Voyage AI, two DLQ connections, Schema Registry)
+   - Registers connection entries (Kafka, Atlas cluster, two DLQ connections, Schema Registry)
    - Pre-creates required Kafka topics (`event_documents`, `completed_actions`, `zone_traffic_sink`, `anomalies_sink`)
    - Starts 5 stream processors: `event_publication_to_kafka`,
      `dispatch_log_ingestion`, `zone_traffic_ingestion`, `anomalies_ingestion`,

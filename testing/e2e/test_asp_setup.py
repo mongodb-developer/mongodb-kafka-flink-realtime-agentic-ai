@@ -24,9 +24,9 @@ sys.path.insert(0, str(PROJECT_ROOT))
 from scripts.asp_setup import (
     SEED_EVENTS,
     _pipeline_dispatch_log,
-    _pipeline_event_knowledge_base,
     _pipeline_event_publication,
     main,
+    populate_knowledge_base,
     run_asp_setup,
     run_asp_teardown,
 )
@@ -81,67 +81,29 @@ class TestASPCLI:
         assert "argparse" in source, "asp-setup should support CLI argument overrides"
 
 
-# ── TC-ASP-004 through TC-ASP-007: Pipeline Structure ───────────────────────
-class TestPipelineEventKnowledgeBase:
-    """Tests for Pipeline 1: event_knowledge_base_population."""
+# ── TC-ASP-004 through TC-ASP-007: Removed KB ASP pipeline ───────────────────
+class TestRemovedEventKnowledgeBasePipeline:
+    """The broken Voyage $https ASP pipeline must stay removed."""
 
-    @pytest.fixture
-    def pipeline(self):
-        return _pipeline_event_knowledge_base()
+    def test_pipeline_builder_removed(self):
+        """TC-ASP-004: event_knowledge_base_population has no pipeline builder."""
+        import scripts.asp_setup as asp
 
-    def test_pipeline_has_9_stages(self, pipeline):
-        """TC-ASP-004: Pipeline 1 has 9 stages.
+        assert not hasattr(asp, "_pipeline_event_knowledge_base")
 
-        - REQ-R-105 (provenance fields): an extra $addFields stage
-          stamps embedded_at, embedding_model, embedding_dim,
-          schema_version onto each document.
-        - REQ-CRG-016: a $validate stage between the embedding
-          extraction and the provenance $addFields catches malformed
-          Voyage responses (no `data` array → null embedding) and
-          routes them to DLQ rather than letting nulls reach $merge.
-        """
-        assert len(pipeline) == 9, f"Expected 9 stages, got {len(pipeline)}"
-        stage_types = [list(s.keys())[0] for s in pipeline]
-        assert stage_types == [
-            "$source",
-            "$validate",
-            "$addFields",
-            "$https",
-            "$addFields",
-            "$validate",
-            "$addFields",
-            "$project",
-            "$merge",
-        ]
+    def test_voyage_connection_not_registered(self):
+        """TC-ASP-005: ASP setup no longer creates the unused voyage_ai connection."""
+        import inspect
+        import scripts.asp_setup as asp
 
-    def test_source_uses_coll_and_config_fullDocument(self, pipeline):
-        """TC-ASP-005: $source uses 'coll' (not 'collection') and fullDocument inside config."""
-        source = pipeline[0]["$source"]
-        assert (
-            source["coll"] == "calendar"
-        ), f"Expected coll='calendar', got {source.get('coll')}"
-        assert "collection" not in source, "$source should use 'coll', not 'collection'"
-        assert "config" in source, "fullDocument should be inside 'config' object"
-        assert source["config"]["fullDocument"] == "updateLookup"
-        # Verify fullDocument is NOT at top level
-        assert "fullDocument" not in source or "config" in source
+        src = inspect.getsource(asp.ensure_connections)
+        assert "voyage_ai" not in src
 
-    def test_https_uses_payload_not_body(self, pipeline):
-        """TC-ASP-006: $https uses 'payload' (array of stages), not 'body'."""
-        https_stage = next(s["$https"] for s in pipeline if "$https" in s)
-        assert "payload" in https_stage, "$https should use 'payload'"
-        assert "body" not in https_stage, "$https should NOT use 'body'"
-        assert isinstance(https_stage["payload"], list), "payload should be a list"
-        assert len(https_stage["payload"]) > 0, "payload should not be empty"
-
-    def test_merge_uses_coll_not_collection(self, pipeline):
-        """TC-ASP-007: $merge uses 'coll' (not 'collection')."""
-        merge = pipeline[-1]["$merge"]
-        into = merge["into"]
-        assert "coll" in into, "$merge.into should use 'coll'"
-        assert "collection" not in into, "$merge.into should NOT use 'collection'"
-        assert into["coll"] == "knowledge_base"
-        assert into["db"] == "events"
+    def test_python_kb_population_keeps_voyage_parameters(self):
+        """TC-ASP-006: Python seeding still accepts Voyage key and endpoint."""
+        sig = inspect.signature(populate_knowledge_base)
+        assert "voyage_api_key" in sig.parameters
+        assert "voyage_api_endpoint" in sig.parameters
 
 
 class TestPipelineEventPublication:
@@ -394,14 +356,6 @@ class TestProgrammaticAPI:
 
 # ── TC-ASP-014: fullDocumentOnly in pipelines ────────────────────────────
 class TestFullDocumentOnly:
-    def test_pipeline1_has_fullDocumentOnly(self):
-        """TC-ASP-014: Pipeline 1 $source has fullDocumentOnly: True."""
-        pipeline = _pipeline_event_knowledge_base()
-        config = pipeline[0]["$source"]["config"]
-        assert (
-            config.get("fullDocumentOnly") is True
-        ), "$source config should have fullDocumentOnly: True"
-
     def test_pipeline2_has_fullDocumentOnly(self):
         """TC-ASP-014b: Pipeline 2 $source has fullDocumentOnly: True."""
         pipeline = _pipeline_event_publication()
@@ -971,48 +925,18 @@ class TestDispatchLogIdempotency:
 
 
 class TestKnowledgeBaseProvenance:
-    """REQ-R-105: knowledge_base merges include embedding provenance."""
+    """REQ-R-105: Python knowledge_base seeding includes embedding provenance."""
 
-    @pytest.fixture
-    def pipeline(self):
-        from scripts.asp_setup import _pipeline_event_knowledge_base
+    def test_python_population_writes_provenance(self):
+        """TC-R-105a: populate_knowledge_base stamps provenance fields."""
+        import inspect
+        import scripts.asp_setup as asp
 
-        return _pipeline_event_knowledge_base()
-
-    def test_provenance_addfields_present(self, pipeline):
-        """TC-R-105a: a $addFields stage stamps embedded_at, embedding_model, embedding_dim, schema_version."""
-        provenance_keys = {
-            "embedded_at",
-            "embedding_model",
-            "embedding_dim",
-            "schema_version",
-        }
-        found = False
-        for stage in pipeline:
-            if "$addFields" in stage:
-                if provenance_keys.issubset(stage["$addFields"].keys()):
-                    found = True
-                    addf = stage["$addFields"]
-                    assert addf["embedding_model"] == "voyage-4"
-                    assert addf["embedding_dim"] == 1024
-                    assert addf["schema_version"] == 1
-                    # Issue #11 (2026-05-29): $$NOW is REJECTED by ASP
-                    # $addFields ("Builtin variable '$$NOW' is not
-                    # available") — it sent every doc to the DLQ and left
-                    # knowledge_base empty. embedded_at now uses the
-                    # per-document stream timestamp, which ASP supports.
-                    assert addf["embedded_at"] == "$_stream_meta.source.ts"
-                    break
-        assert found, (
-            "knowledge_base pipeline must include $addFields with embedded_at, "
-            "embedding_model, embedding_dim, schema_version (REQ-R-105)"
-        )
-
-    def test_project_includes_provenance(self, pipeline):
-        """TC-R-105b: $project allow-list keeps provenance fields."""
-        proj = next(s["$project"] for s in pipeline if "$project" in s)
-        for f in ("embedded_at", "embedding_model", "embedding_dim", "schema_version"):
-            assert f in proj, f"$project must allow-list {f}"
+        src = inspect.getsource(asp.populate_knowledge_base)
+        for field in ("embedded_at", "embedding_model", "embedding_dim", "schema_version"):
+            assert field in src
+        assert '"embedding_model": "voyage-4"' in src
+        assert '"schema_version": 1' in src
 
 
 class TestUrlSafeDocumentId:
@@ -1024,11 +948,11 @@ class TestUrlSafeDocumentId:
     """
 
     def test_pipeline_does_not_use_regex_replace(self):
-        """TC-BUG-301c: pipeline must NOT use $regexReplace (invalid in ASP)."""
-        from scripts.asp_setup import _pipeline_event_knowledge_base
+        """TC-BUG-301c: ASP setup must NOT use $regexReplace."""
+        import inspect
+        import scripts.asp_setup as asp
 
-        pipeline = _pipeline_event_knowledge_base()
-        as_str = str(pipeline)
+        as_str = inspect.getsource(asp)
         assert "$regexReplace" not in as_str, (
             "BUG-301: $regexReplace is not a valid ASP operator. "
             "document_id must be precomputed in Python at seed time."
@@ -1607,7 +1531,7 @@ class TestEnsureKnowledgeBaseCollectionBeforeVectorIndex:
 
         # Check each pipeline builder's source for the $$NOW variable.
         for fn_name in (
-            "_pipeline_event_knowledge_base",
+            "_pipeline_event_publication",
             "_pipeline_dispatch_log",
             "_pipeline_zone_traffic_ingestion",
             "_pipeline_anomalies_ingestion",
@@ -1632,13 +1556,9 @@ class TestEnsureKnowledgeBaseCollectionBeforeVectorIndex:
 
         import scripts.asp_setup as asp
 
-        # At least the KB-population and the two window-ingestion pipelines
-        # must reference the stream timestamp for their timestamp field.
-        kb_src = inspect.getsource(asp._pipeline_event_knowledge_base)
-        assert "_stream_meta.source.ts" in kb_src, (
-            "event_knowledge_base_population must set embedded_at from "
-            "$_stream_meta.source.ts (ASP-supported), not $$NOW"
-        )
+        # The old KB ASP pipeline is gone, so only streaming ingestion
+        # pipelines should need stream metadata timestamps.
+        assert not hasattr(asp, "_pipeline_event_knowledge_base")
 
     def test_TC_ASP_NOW_003_toDate_conversions_preserved(self):
         """Issue #11 regression guard: removing $$NOW must NOT remove the

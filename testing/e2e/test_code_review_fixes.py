@@ -1814,7 +1814,6 @@ def test_TC_CRF_022_no_currentDate_in_aggregation_pipelines():
     # $currentDate literal appears inside their bodies.
     tree = ast.parse(src)
     pipeline_funcs = [
-        "_pipeline_event_knowledge_base",
         "_pipeline_event_publication",
         "_pipeline_dispatch_log",
         "_pipeline_zone_traffic_ingestion",
