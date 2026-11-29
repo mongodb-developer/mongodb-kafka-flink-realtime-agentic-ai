@@ -57,11 +57,13 @@ winget install astral-sh.uv Git.Git Docker.DockerDesktop Hashicorp.Terraform Con
 
 **Accounts and credentials needed:**
 - **MongoDB Atlas** M10+ cluster with Atlas Stream Processing and Voyage AI enabled
-- **Atlas Admin API Key** with Project Owner permissions
+- **Atlas Admin API Key** with Project Owner permissions. In Atlas, open your project, then go to Security → Project Identity & Access → Applications → API Keys → Create API Key. Change the default Project Read Only permission to Project Owner, copy the private key immediately, and add your current IP to the key's API Access List.
 - **Voyage AI API Key** from your Atlas project settings
 - **Confluent Cloud** account with API key and secret
-- **LLM Access:** AWS Bedrock API keys
-- **AWS credentials** for MongoDB MCP Server deployment to ECS Express Mode
+- **LLM Access:** AWS Bedrock API keys. For AWS SSO, use AWS access portal → your account → Command line or programmatic access, Option 1. Copy `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, and `AWS_SESSION_TOKEN` into `TF_VAR_aws_bedrock_access_key`, `TF_VAR_aws_bedrock_secret_key`, and `TF_VAR_aws_session_token`.
+- **AWS credentials** for MongoDB MCP Server deployment to ECS Express Mode. `scripts/mcp_deploy.py` uses the AWS CLI, so set the same three AWS export lines in your shell or set `AWS_PROFILE` to an SSO profile.
+
+AWS SSO credentials expire after about 12 hours. Refresh them and rerun `uv run deploy` because the Flink Bedrock connection keeps the values it was deployed with.
 
 ## Quick Start
 

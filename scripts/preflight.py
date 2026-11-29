@@ -130,8 +130,13 @@ def _check_atlas_admin_auth(env: dict) -> CheckResult:
         return CheckResult("pass", f"project {proj} reachable")
     if resp.status_code == 401:
         return CheckResult(
-            "fail", "Atlas admin keys invalid (401)",
-            remediation="rotate keys at https://cloud.mongodb.com/v2#/preferences/publicApi",
+            "fail", "Atlas rejected the API key (401)",
+            remediation="Check the public and private key, and that your current IP is on the key's API Access List.",
+        )
+    if resp.status_code == 403:
+        return CheckResult(
+            "fail", "Atlas API key does not have enough access (403)",
+            remediation="The Atlas API key needs the Project Owner role on ATLAS_PROJECT_ID.",
         )
     if resp.status_code == 404:
         return CheckResult(

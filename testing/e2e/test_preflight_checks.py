@@ -49,6 +49,22 @@ def test_TC_PRE_001_atlas_admin_auth_401(monkeypatch):
     res = pre._check_atlas_admin_auth(env)
     assert res.status == "fail"
     assert "401" in res.message
+    assert "API Access List" in res.remediation
+
+
+def test_TC_PRE_001_atlas_admin_auth_403(monkeypatch):
+    pre = importlib.import_module("scripts.preflight")
+    import requests
+
+    def fake_get(*_a, **_kw):
+        return _StubResponse(403, "Forbidden")
+    monkeypatch.setattr(requests, "get", fake_get)
+    env = {"ATLAS_PUBLIC_KEY": "p", "ATLAS_PRIVATE_KEY": "s",
+           "ATLAS_PROJECT_ID": "id"}
+    res = pre._check_atlas_admin_auth(env)
+    assert res.status == "fail"
+    assert "403" in res.message
+    assert "Project Owner" in res.remediation
 
 
 def test_TC_PRE_001_atlas_admin_auth_missing_keys():

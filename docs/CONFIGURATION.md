@@ -38,6 +38,8 @@ A `--non-interactive` run hard-fails (exit 2) if any of these are missing from b
 
 These optional keys are also hydrated from `os.environ` when present (no error if missing): `TF_VAR_aws_session_token`, `ATLAS_CLUSTER_NAME`, `TF_VAR_owner_email`, `TF_VAR_cloud_region`, `TF_VAR_bedrock_model_id`, `TF_VAR_voyage_api_endpoint`, `TF_VAR_mcp_server_url`, `TF_VAR_mcp_auth_token`, `TF_VAR_create_atlas_cluster`, `TF_VAR_atlas_db_username`, `TF_VAR_atlas_db_password`.
 
+Most MongoDB employees get AWS credentials from AWS access portal → your account → Command line or programmatic access, Option 1. Copy `AWS_ACCESS_KEY_ID` to `TF_VAR_aws_bedrock_access_key`, `AWS_SECRET_ACCESS_KEY` to `TF_VAR_aws_bedrock_secret_key`, and `AWS_SESSION_TOKEN` to `TF_VAR_aws_session_token`. These credentials expire after about 12 hours. Refresh them and rerun `uv run deploy` because the Flink Bedrock connection keeps the values it was deployed with. `scripts/mcp_deploy.py` uses the AWS CLI, so set the same three AWS export lines in your shell or set `AWS_PROFILE` to an SSO profile.
+
 ### Pattern 1: pre-populated `.env`
 
 Write a complete `.env` once, then run unattended. This is the lowest-friction path because everything else reads `.env` already.
@@ -46,8 +48,9 @@ Write a complete `.env` once, then run unattended. This is the lowest-friction p
 # .env (chmod 600; do not commit)
 TF_VAR_confluent_cloud_api_key=CCK...
 TF_VAR_confluent_cloud_api_secret=...
-TF_VAR_aws_bedrock_access_key=AKIA...
+TF_VAR_aws_bedrock_access_key=ASIA...
 TF_VAR_aws_bedrock_secret_key=...
+TF_VAR_aws_session_token=...
 TF_VAR_mongodb_connection_string=mongodb+srv://...
 TF_VAR_mongodb_username=admin
 TF_VAR_mongodb_password=...
@@ -73,6 +76,7 @@ export TF_VAR_confluent_cloud_api_key="$CONFLUENT_CLOUD_API_KEY"
 export TF_VAR_confluent_cloud_api_secret="$CONFLUENT_CLOUD_API_SECRET"
 export TF_VAR_aws_bedrock_access_key="$AWS_ACCESS_KEY_ID"
 export TF_VAR_aws_bedrock_secret_key="$AWS_SECRET_ACCESS_KEY"
+export TF_VAR_aws_session_token="$AWS_SESSION_TOKEN"
 export TF_VAR_mongodb_connection_string="$MONGODB_URI"
 export TF_VAR_mongodb_username="$MONGODB_USERNAME"
 export TF_VAR_mongodb_password="$MONGODB_PASSWORD"
@@ -142,7 +146,10 @@ Without either flag, an in-progress deploy is silently resumed from the next pha
 |----------|-------------|--------|
 | `TF_VAR_aws_bedrock_access_key` | AWS access key for Bedrock | User (deploy wizard) |
 | `TF_VAR_aws_bedrock_secret_key` | AWS secret key for Bedrock | User (deploy wizard) |
+| `TF_VAR_aws_session_token` | AWS session token for temporary SSO credentials | User (deploy wizard, optional) |
 | `TF_VAR_bedrock_model_id` | Bedrock model ID for the LLM connection | User (optional) |
+
+If your AWS access key starts with `ASIA`, it is temporary and requires `TF_VAR_aws_session_token`. Without the token, Bedrock calls and MCP server deployment through the AWS CLI will fail.
 
 **`TF_VAR_bedrock_model_id`** controls which LLM is used for the RAG enrichment pipeline. Default: `global.anthropic.claude-sonnet-4-6` (Sonnet 4.6 via the cross-region "global" inference profile). To use a different model:
 
@@ -200,6 +207,8 @@ Cluster topology (modeled after the official `m10-replicaset` example):
 | `ATLAS_PRIVATE_KEY` | Atlas Admin API private key | User (deploy wizard) |
 | `ATLAS_PROJECT_ID` | Atlas project ID | User (deploy wizard) |
 | `ATLAS_CLUSTER_NAME` | Atlas cluster name | User (deploy wizard) |
+
+Create the Atlas Project API key in Atlas by opening your project, then Security → Project Identity & Access → Applications → API Keys → Create API Key. Change Project Permissions from Project Read Only to Project Owner, copy the private key immediately, and add your current IP to the key's API Access List.
 
 ### Kafka Credentials (Auto-Generated)
 

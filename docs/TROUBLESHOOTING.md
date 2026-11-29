@@ -419,3 +419,7 @@ uv run publish_data --data-file assets/data/ride_requests.jsonl --force
 | `only scalar functions can be used in projection` | Used `SELECT AI_RUN_AGENT(...)` | Must use `SELECT * FROM TABLE(AI_RUN_AGENT(...))` |
 | `The window function requires the timecol is a time attribute type` | Table missing WATERMARK definition | `ALTER TABLE ride_requests MODIFY (WATERMARK FOR request_ts AS request_ts - INTERVAL '5' SECOND)` |
 | `Runtime received bad response code 403` | LLM access denied | Activate the configured model in AWS Bedrock |
+
+If your AWS access key starts with `ASIA`, it is a temporary SSO credential and also needs `TF_VAR_aws_session_token`. Get all three values from AWS access portal → your account → Command line or programmatic access, Option 1. SSO credentials expire after about 12 hours, so refresh them and rerun `uv run deploy`.
+
+Atlas Admin API 401 errors mean Atlas rejected the API key. Check the public and private key, and make sure your current IP is on the key's API Access List. Atlas Admin API 403 errors mean the key does not have enough access. It needs the Project Owner role on `ATLAS_PROJECT_ID`.

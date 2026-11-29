@@ -597,6 +597,9 @@ def _preflight(env: dict) -> bool:
     access_key = env.get("TF_VAR_aws_bedrock_access_key")
     secret_key = env.get("TF_VAR_aws_bedrock_secret_key")
     if access_key and secret_key:
+        if access_key.startswith("ASIA") and not env.get("TF_VAR_aws_session_token"):
+            print()
+            print("  [warn] This looks like a temporary SSO key. Add the session token, or Bedrock calls will fail.")
         if not _check_bedrock_creds(env, access_key, secret_key):
             return False
 
@@ -665,7 +668,12 @@ def _check_bedrock_creds(env: dict, access_key: str, secret_key: str) -> bool:
     print("  Checking AWS Bedrock model access...")
 
     sonnet_ok, sonnet_err = test_bedrock_credentials(
-        access_key, secret_key, region, logger=_logger, max_retries=1
+        access_key,
+        secret_key,
+        region,
+        logger=_logger,
+        max_retries=1,
+        session_token=env.get("TF_VAR_aws_session_token"),
     )
 
     sonnet_label = f"Claude Sonnet 4.6 accessible ({region})"
@@ -809,6 +817,18 @@ def _text(prompt: str, default: str = None, secret: bool = False) -> str:
         print("  This field is required.")
 
 
+def _optional_text(prompt: str, default: str = None, secret: bool = False) -> str:
+    if _NON_INTERACTIVE:
+        return default or ""
+    if default is not None:
+        preview = _mask(default) if secret else _trunc(default)
+        disp = f"  {prompt} [previously: {preview}]: "
+    else:
+        disp = f"  {prompt}: "
+    value = input(disp).strip()
+    return value if value else (default or "")
+
+
 # ── Phase 3: Confluent API Keys ──────────────────────────────────────────────
 def prompt_confluent_keys(env: dict) -> None:
     _section("Confluent Cloud API Keys")
@@ -879,14 +899,17 @@ def prompt_cloud_creds(env: dict) -> None:
     label = "AWS Bedrock"
     _section(f"{label} Credentials")
     print()
-    print("  AWS access keys (or temporary STS credentials) for an account")
-    print("  that has Bedrock model access enabled. The deploy script cannot")
-    print("  generate these for you — they must come from your AWS account.")
+    print("  AWS access keys for an account with Bedrock model access enabled.")
+    print("  For AWS SSO, use AWS access portal -> your account -> Command")
+    print("  line or programmatic access, Option 1.")
     print()
-    print("  Get them from:")
-    print(
-        f"    {_smart_link('https://console.aws.amazon.com/iam/home#/security_credentials', 'AWS IAM → Security credentials')}"
-    )
+    print("  Copy AWS_ACCESS_KEY_ID to TF_VAR_aws_bedrock_access_key.")
+    print("  Copy AWS_SECRET_ACCESS_KEY to TF_VAR_aws_bedrock_secret_key.")
+    print("  Copy AWS_SESSION_TOKEN to TF_VAR_aws_session_token when present.")
+    print("  SSO credentials expire after about 12 hours. Refresh them and")
+    print("  rerun deploy because the Flink Bedrock connection keeps deployed values.")
+    print("  MCP deployment uses the AWS CLI, so set the same AWS exports in")
+    print("  your shell or set AWS_PROFILE to an SSO profile.")
     print(
         f"    {_smart_link('https://console.aws.amazon.com/bedrock/home#/modelaccess', 'AWS Bedrock → Model access')}  (enable Claude models)"
     )
@@ -916,29 +939,23 @@ def prompt_cloud_creds(env: dict) -> None:
         default=env.get("TF_VAR_aws_bedrock_secret_key"),
         secret=True,
     )
+    token = _optional_text(
+        "AWS Session Token (required for temporary ASIA keys, leave blank otherwise)",
+        default=env.get("TF_VAR_aws_session_token") if key.startswith("ASIA") else None,
+        secret=True,
+    )
     pairs = {
         "TF_VAR_aws_bedrock_access_key": key,
         "TF_VAR_aws_bedrock_secret_key": secret,
     }
-    # Temporary STS credentials (ASIA*) need an accompanying session token
     if key.startswith("ASIA"):
-        print()
-        print(
-            "  ASIA* access keys are temporary credentials and require a session token."
-        )
-        token = _text(
-            "AWS Session Token",
-            default=env.get("TF_VAR_aws_session_token"),
-            secret=True,
-        )
         pairs["TF_VAR_aws_session_token"] = token
+        if not token:
+            print()
+            print("  [warn] This looks like a temporary SSO key. Add the session token, or Bedrock calls will fail.")
     else:
-        # when switching from ASIA* to AKIA*, the old
-        # session token is no longer valid. Terraform would forward the
-        # stale value to AWS APIs producing opaque "ExpiredToken" failures.
-        # Clear it explicitly.
-        if env.get("TF_VAR_aws_session_token"):
-            pairs["TF_VAR_aws_session_token"] = ""
+        # Clear stale temporary tokens when switching from ASIA* to permanent keys.
+        pairs["TF_VAR_aws_session_token"] = ""
     _save_env_many(pairs)
 
 
@@ -1028,8 +1045,14 @@ def prompt_mongodb_atlas(env: dict) -> None:
     print("  disabled so 'uv run destroy' can clean up.")
     print()
     print("  You'll need:")
-    print("    - Atlas Admin API public + private keys (PAK)")
+    print("    - Atlas Project API public + private key pair")
     print("    - Existing Atlas project ID")
+    print("    - Project Owner permission on the API key")
+    print("    - Your current IP on the key's API Access List")
+    print()
+    print("  Create the key in Atlas: open your project -> Security ->")
+    print("  Project Identity & Access -> Applications -> API Keys ->")
+    print("  Create API Key. Change Project Read Only to Project Owner.")
     print()
     pub = _text("Atlas Public Key", default=env.get("ATLAS_PUBLIC_KEY"))
     priv = _text("Atlas Private Key", default=env.get("ATLAS_PRIVATE_KEY"), secret=True)
@@ -1067,10 +1090,12 @@ def prompt_atlas_admin_keys(env: dict) -> None:
     print()
     print("  This project requires Atlas Admin API keys to provision")
     print("  Atlas Stream Processing (ASP) resources.")
-    print()
-    print("  Create a programmatic API key in your Atlas project:")
-    print("  Atlas -> Project Settings -> Access Manager -> API Keys")
-    print("  Required role: Project Owner")
+    print("  Create a Project API key in Atlas: open your project ->")
+    print("  Security -> Project Identity & Access -> Applications ->")
+    print("  API Keys -> Create API Key.")
+    print("  Change Project Read Only to Project Owner, copy the private")
+    print("  key immediately, and add your current IP to the key's API")
+    print("  Access List.")
     print()
 
     saved_pub = env.get("ATLAS_PUBLIC_KEY")
