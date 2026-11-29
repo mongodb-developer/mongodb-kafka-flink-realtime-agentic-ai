@@ -415,22 +415,49 @@ def _check_mongodb_reachable(env: dict) -> CheckResult:
             "warn", "no connection string set, skipping reachability check",
         )
     try:
-        from scripts.common.mongo import build_uri, get_client
+        from pymongo import MongoClient
+        from pymongo.errors import OperationFailure
+        from scripts.common.mongo import build_uri
     except ImportError:
         return CheckResult("warn", "mongo helper unavailable, skipping")
+    client = None
     try:
         full_uri = build_uri(
             uri,
             env.get("TF_VAR_mongodb_username", ""),
             env.get("TF_VAR_mongodb_password", ""),
         )
-        client = get_client(full_uri, app_name="streaming-agents-preflight")
+        client = MongoClient(
+            full_uri,
+            appName="streaming-agents-preflight",
+            serverSelectionTimeoutMS=5000,
+            connectTimeoutMS=10000,
+            socketTimeoutMS=20000,
+            retryWrites=True,
+            retryReads=True,
+            maxPoolSize=1,
+            minPoolSize=0,
+        )
         client.admin.command("ping")
+    except OperationFailure as e:
+        if getattr(e, "code", None) == 18:
+            return CheckResult(
+                "warn",
+                "ping failed: MongoDB authentication failed",
+                remediation="check TF_VAR_mongodb_username and TF_VAR_mongodb_password in .env",
+            )
+        return CheckResult(
+            "warn", f"ping failed: {type(e).__name__}: {e}",
+            remediation="check Atlas IP allowlist + cluster availability",
+        )
     except Exception as e:
         return CheckResult(
             "warn", f"ping failed: {type(e).__name__}: {e}",
             remediation="check Atlas IP allowlist + cluster availability",
         )
+    finally:
+        if client is not None:
+            client.close()
     return CheckResult("pass", "ping succeeded")
 
 
