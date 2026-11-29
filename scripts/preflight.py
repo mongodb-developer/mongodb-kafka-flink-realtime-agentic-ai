@@ -598,24 +598,62 @@ def _check_voyage_api_key(env: dict) -> CheckResult:
 
 
 def _check_aws_caller_identity(env: dict) -> CheckResult:
-    """`aws sts get-caller-identity` succeeds if AWS creds are usable."""
+    """`aws sts get-caller-identity` succeeds if AWS creds are usable.
+
+    The deploy stores Bedrock/AWS credentials in .env as TF_VAR_* values.
+    MCP deployment and Lightsail fallback both use the AWS CLI, so preflight
+    should validate those same values even when the caller's shell has no
+    ambient AWS_* exports.
+    """
+    import os
     import subprocess
-    try:
-        result = subprocess.run(
+    base_env = os.environ.copy()
+
+    def run_sts(run_env: dict) -> subprocess.CompletedProcess:
+        return subprocess.run(
             ["aws", "sts", "get-caller-identity"],
-            capture_output=True, text=True, timeout=10,
+            capture_output=True, text=True, timeout=10, env=run_env,
         )
+
+    try:
+        # Prefer ambient AWS CLI credentials. This supports AWS_PROFILE and
+        # fresh SSO exports without requiring users to copy them into .env first.
+        result = run_sts(base_env)
+        if result.returncode == 0:
+            return CheckResult("pass", "AWS credentials valid")
     except (FileNotFoundError, subprocess.TimeoutExpired) as e:
         return CheckResult(
             "fail", f"aws CLI not available: {e}",
             remediation="install awscli (`brew install awscli`)",
         )
-    if result.returncode == 0:
-        return CheckResult("pass", "AWS credentials valid")
+
+    key = (env.get("TF_VAR_aws_bedrock_access_key") or "").strip()
+    secret = (env.get("TF_VAR_aws_bedrock_secret_key") or "").strip()
+    token = (env.get("TF_VAR_aws_session_token") or "").strip()
+    region = (env.get("TF_VAR_cloud_region") or "us-east-1").strip() or "us-east-1"
+    if key and secret:
+        aws_env = base_env.copy()
+        aws_env["AWS_ACCESS_KEY_ID"] = key
+        aws_env["AWS_SECRET_ACCESS_KEY"] = secret
+        if token:
+            aws_env["AWS_SESSION_TOKEN"] = token
+        else:
+            aws_env.pop("AWS_SESSION_TOKEN", None)
+        aws_env["AWS_REGION"] = region
+        aws_env["AWS_DEFAULT_REGION"] = region
+        try:
+            result = run_sts(aws_env)
+            if result.returncode == 0:
+                return CheckResult("pass", "AWS credentials valid")
+        except (FileNotFoundError, subprocess.TimeoutExpired) as e:
+            return CheckResult(
+                "fail", f"aws CLI not available: {e}",
+                remediation="install awscli (`brew install awscli`)",
+            )
     err = (getattr(result, "stderr", "") or "").strip()
     return CheckResult(
         "fail", f"aws sts failed: {err[:120]}",
-        remediation="check AWS_ACCESS_KEY_ID/SECRET, profile, or `aws configure`",
+        remediation="refresh AWS SSO credentials in .env or check AWS_ACCESS_KEY_ID/SECRET, profile, or `aws configure`",
     )
 
 
