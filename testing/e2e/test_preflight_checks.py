@@ -300,6 +300,22 @@ def test_TC_PRE_003_flink_rest_unreachable(monkeypatch):
     assert res.status == "fail"
 
 
+def test_TC_PRE_003_flink_rest_base_host_404_is_valid(monkeypatch):
+    pre = importlib.import_module("scripts.preflight")
+    import requests
+
+    def fake_get(*_a, **_kw):
+        return _StubResponse(404)
+    monkeypatch.setattr(requests, "get", fake_get)
+    env = {
+        "CONFLUENT_FLINK_REST_ENDPOINT": "https://flink.us-east-1.aws.confluent.cloud",
+        "CONFLUENT_FLINK_API_KEY": "k",
+        "CONFLUENT_FLINK_API_SECRET": "s",
+    }
+    res = pre._check_flink_rest_reachable(env)
+    assert res.status == "pass"
+
+
 # ---------------------------------------------------------------------------
 # TC-PRE-004: _check_kafka_rest_reachable
 # ---------------------------------------------------------------------------

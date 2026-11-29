@@ -17,6 +17,7 @@ from scripts.common.http_auth import basic_auth_token
 
 import argparse
 import json
+import re
 import sys
 import threading
 import urllib.error
@@ -487,11 +488,17 @@ def _check_flink_rest_reachable(env: dict) -> CheckResult:
             "fail", f"connection error: {e}",
             remediation="check CONFLUENT_FLINK_REST_ENDPOINT and network reachability",
         )
-    # 200 / 401 / 403 indicate a real Flink REST endpoint. 404 means
-    # the URL is wrong (typo'd to an unrelated server).
+    # 200 / 401 / 403 indicate a real Flink REST endpoint. Confluent's
+    # regional Flink base host can return 404 at the root while still being
+    # the correct REST endpoint used with /sql/v1/... paths.
     if resp.status_code in (200, 401, 403):
         return CheckResult("pass", f"endpoint reachable (HTTP {resp.status_code})")
     if resp.status_code == 404:
+        if re.match(r"^https://flink\.[a-z0-9-]+\.[a-z0-9-]+\.confluent\.cloud/?$", url):
+            return CheckResult(
+                "pass",
+                "endpoint host matches Confluent Flink REST base (root returned HTTP 404)",
+            )
         return CheckResult(
             "fail", "endpoint returned 404 — not a Flink REST API",
             remediation="verify CONFLUENT_FLINK_REST_ENDPOINT in .env "
