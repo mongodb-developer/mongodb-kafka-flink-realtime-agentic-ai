@@ -379,9 +379,12 @@ def _drop_ctas_catalog_tables(flink: dict) -> None:
 def _run_terraform_ddl_replace(root: Path, after_phase=None) -> bool:
     """Force-recreate Terraform-managed Flink DDL statements.
 
-    Uses dependency-safe `terraform apply -replace=...` phases to destroy and
-    recreate DDL statements (CREATE TABLE, CREATE VIEW) so they pick up new
-    Kafka topic schemas instead of stale auto-created raw-byte tables.
+    Uses dependency-safe `terraform apply -target=... -replace=...` phases to
+    destroy and recreate DDL statements (CREATE TABLE, CREATE VIEW) so they
+    pick up new Kafka topic schemas instead of stale auto-created raw-byte
+    tables. `-target` is intentional here: without it, replacing
+    ride_requests_table can still pull dependent windowed_traffic_view into the
+    same Terraform graph, racing Confluent Flink catalog propagation.
     """
     agents_dir = root / "terraform" / "agents"
     if not (agents_dir / "main.tf").exists():
@@ -391,6 +394,7 @@ def _run_terraform_ddl_replace(root: Path, after_phase=None) -> bool:
     for phase_index, phase in enumerate(TERRAFORM_DDL_REPLACE_PHASES):
         cmd = ["terraform", "apply", "-auto-approve"]
         for resource in phase:
+            cmd.extend(["-target", resource])
             cmd.extend(["-replace", resource])
         try:
             result = subprocess.run(

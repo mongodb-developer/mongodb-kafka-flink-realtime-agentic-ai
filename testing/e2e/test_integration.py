@@ -1897,6 +1897,9 @@ class TestPipelineResetReturnsFailure:
         assert (
             "-replace" in func_source
         ), "_run_terraform_ddl_replace should use terraform apply -replace"
+        assert (
+            "-target" in func_source
+        ), "_run_terraform_ddl_replace should target each phase to avoid dependent DDL races"
         phases = pipeline_reset.TERRAFORM_DDL_REPLACE_PHASES
         assert phases[0] == ["confluent_flink_statement.ride_requests_table"]
         assert phases[1] == ["confluent_flink_statement.windowed_traffic_view"]
