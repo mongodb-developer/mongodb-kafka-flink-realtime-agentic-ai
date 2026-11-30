@@ -378,6 +378,62 @@ def ensure_asp_instance(api: AtlasAPI, cluster_name: str) -> dict:
 
 
 # -- Connection Registry ------------------------------------------------------
+def _request_processor_stop_for_connection_update(
+    api: AtlasAPI,
+    processor_name: str,
+    api_version: str,
+) -> None:
+    """Request processor stop without blocking connection rotation.
+
+    Atlas can take a long time to respond to `:stop` while another processor
+    lifecycle operation is settling. The polling loop in ensure_connections is
+    the source of truth, so keep this request short and continue polling on
+    timeout, lock conflicts, or other transient errors.
+    """
+    if not all(hasattr(api, attr) for attr in ("auth", "_url", "_headers")):
+        try:
+            api.post(
+                f"/streams/{ASP_INSTANCE_NAME}/processor/{processor_name}:stop",
+                {},
+                api_version=api_version,
+            )
+        except Exception as exc:
+            print(
+                f"    [warn] :stop {processor_name} raised {type(exc).__name__} "
+                "(will poll current state)"
+            )
+        return
+    try:
+        resp = requests.post(
+            api._url(f"/streams/{ASP_INSTANCE_NAME}/processor/{processor_name}:stop"),
+            auth=api.auth,
+            headers=api._headers(api_version),
+            json={},
+            timeout=(5, 15),
+        )
+        if resp.status_code in (200, 202, 204, 409):
+            if resp.status_code == 409:
+                print(
+                    f"    [warn] :stop {processor_name} returned HTTP 409 "
+                    "(will poll current state)"
+                )
+            return
+        print(
+            f"    [warn] :stop {processor_name} returned HTTP {resp.status_code} "
+            "(will poll current state)"
+        )
+    except requests.Timeout:
+        print(
+            f"    [warn] :stop {processor_name} timed out "
+            "(will poll current state)"
+        )
+    except requests.RequestException as exc:
+        print(
+            f"    [warn] :stop {processor_name} raised {type(exc).__name__} "
+            "(will poll current state)"
+        )
+
+
 def ensure_connections(
     api: AtlasAPI,
     cluster_name: str,
@@ -503,19 +559,11 @@ def ensure_connections(
                     print(f"  Waiting for STOPPING processor '{pname}'...")
                 else:
                     print(f"  Stopping processor '{pname}' for connection update...")
-                    # Tolerate transient errors / lock conflicts; the
-                    # poll below is the source of truth for STOPPED.
-                    try:
-                        api.post(
-                            f"/streams/{ASP_INSTANCE_NAME}/processor/{pname}:stop",
-                            {},
-                            api_version=proc_api_ver,
-                        )
-                    except Exception as _exc:
-                        print(
-                            f"    [warn] :stop {pname} raised {type(_exc).__name__} "
-                            f"(will still poll for STOPPED)"
-                        )
+                    _request_processor_stop_for_connection_update(
+                        api,
+                        pname,
+                        proc_api_ver,
+                    )
                 to_wait.append(pname)
 
             # Poll ALL non-terminal processors to {STOPPED, FAILED}

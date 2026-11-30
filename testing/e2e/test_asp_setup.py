@@ -1627,6 +1627,19 @@ class TestEnsureKnowledgeBaseCollectionBeforeVectorIndex:
             stop_pos < delete_pos
         ), "must stop + wait for processors BEFORE deleting connections"
 
+    def test_TC_ASP_CONN_003_stop_request_has_short_timeout(self):
+        """Connection update must not block for AtlasAPI's long default timeout."""
+        import inspect
+
+        import scripts.asp_setup as asp
+
+        helper_src = inspect.getsource(asp._request_processor_stop_for_connection_update)
+        ensure_src = inspect.getsource(asp.ensure_connections)
+        assert "timeout=(5, 15)" in helper_src
+        assert "requests.Timeout" in helper_src
+        assert "will poll current state" in helper_src
+        assert "_request_processor_stop_for_connection_update" in ensure_src
+
     def test_TC_ASP_KB_004_document_id_index_is_not_partial(self):
         """Issue #5 (2026-05-29): the events.knowledge_base.document_id
         unique index MUST be non-partial. ASP's $merge on:"document_id"
