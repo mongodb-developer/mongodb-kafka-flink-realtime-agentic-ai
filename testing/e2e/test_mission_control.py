@@ -125,6 +125,15 @@ def test_bootstrap_includes_carto_map_config(monkeypatch):
     assert "test%20key" in p["map"]["carto_raster_url"]
 
 
+def test_bootstrap_reads_carto_key_from_env_defaults(monkeypatch):
+    monkeypatch.delenv("CARTO_API_KEY", raising=False)
+    import scripts.common.mongo_uri as mongo_uri
+
+    monkeypatch.setattr(mongo_uri, "load_env_defaults", lambda *a, **k: {"CARTO_API_KEY": "dotenv key"})
+    p = live.build_bootstrap_payload(None)
+    assert "dotenv%20key" in p["map"]["carto_raster_url"]
+
+
 def test_bootstrap_with_client_populates_all_sections():
     p = live.build_bootstrap_payload(_client())
     assert p["connected"] is True

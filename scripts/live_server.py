@@ -488,7 +488,14 @@ def build_bootstrap_payload(client: Optional[Any]) -> dict:
     """
     from scripts.common import geo
 
-    carto_key = (os.environ.get("CARTO_API_KEY") or "").strip()
+    from scripts.common.mongo_uri import load_env_defaults
+
+    env_defaults = load_env_defaults()
+    carto_key = (
+        os.environ.get("CARTO_API_KEY")
+        or env_defaults.get("CARTO_API_KEY")
+        or ""
+    ).strip()
     map_config = {}
     if carto_key:
         encoded_key = quote(carto_key, safe="")
