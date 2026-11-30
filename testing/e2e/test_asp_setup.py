@@ -1640,6 +1640,112 @@ class TestEnsureKnowledgeBaseCollectionBeforeVectorIndex:
         assert "will poll current state" in helper_src
         assert "_request_processor_stop_for_connection_update" in ensure_src
 
+    def test_TC_ASP_CONN_004_state_poll_has_short_timeout(self):
+        """Connection update state polling must not block on AtlasAPI defaults."""
+        import inspect
+
+        import scripts.asp_setup as asp
+
+        helper_src = inspect.getsource(asp._get_processor_state_for_connection_update)
+        ensure_src = inspect.getsource(asp.ensure_connections)
+        assert "timeout=(5, 10)" in helper_src
+        assert "requests.get" in helper_src
+        assert "still {cur_state}" in ensure_src
+        assert "_get_processor_state_for_connection_update" in ensure_src
+
+    def test_TC_ASP_CONN_005_existing_matching_connections_do_not_stop_processors(self):
+        """Matching existing connections should not force processor stops."""
+        import scripts.asp_setup as asp
+
+        class FakeResp:
+            def __init__(self, status_code=200, body=None):
+                self.status_code = status_code
+                self.ok = 200 <= status_code < 300
+                self._body = body or {}
+                self.text = str(self._body)
+
+            def json(self):
+                return self._body
+
+            def raise_for_status(self):
+                if not self.ok:
+                    raise RuntimeError(f"HTTP {self.status_code}")
+
+        class FakeAPI:
+            def __init__(self):
+                self.get_paths = []
+                self.post_calls = []
+                self.delete_calls = []
+
+            def get(self, path, api_version=None):
+                self.get_paths.append(path)
+                if path.endswith("/connections"):
+                    return FakeResp(200, {"results": [
+                        {
+                            "name": "kafka_confluent",
+                            "type": "Kafka",
+                            "bootstrapServers": "k.example:9092",
+                            "security": {"protocol": "SASL_SSL"},
+                        },
+                        {
+                            "name": "atlas_cluster",
+                            "type": "Cluster",
+                            "clusterName": "Cluster0",
+                            "dbRoleToExecute": {"role": "readWriteAnyDatabase", "type": "BUILT_IN"},
+                        },
+                        {
+                            "name": "events_dlq",
+                            "type": "Cluster",
+                            "clusterName": "Cluster0",
+                            "dbRoleToExecute": {"role": "readWriteAnyDatabase", "type": "BUILT_IN"},
+                        },
+                        {
+                            "name": "fleet_dlq",
+                            "type": "Cluster",
+                            "clusterName": "Cluster0",
+                            "dbRoleToExecute": {"role": "readWriteAnyDatabase", "type": "BUILT_IN"},
+                        },
+                    ]})
+                raise AssertionError(f"unexpected GET {path}")
+
+            def post(self, *args, **kwargs):
+                self.post_calls.append((args, kwargs))
+                return FakeResp(201)
+
+            def delete(self, *args, **kwargs):
+                self.delete_calls.append((args, kwargs))
+                return FakeResp(200)
+
+        api = FakeAPI()
+        asp.ensure_connections(
+            api,
+            cluster_name="Cluster0",
+            bootstrap_server="k.example:9092",
+            confluent_api_key="key",
+            confluent_api_secret="secret",
+        )
+        assert not any(path.endswith("/processors") for path in api.get_paths)
+        assert not api.post_calls
+        assert not api.delete_calls
+
+    def test_TC_ASP_CONN_006_drifted_connection_triggers_rotation(self):
+        """Changed non-secret connection settings still trigger rotation."""
+        import scripts.asp_setup as asp
+
+        existing = {
+            "name": "kafka_confluent",
+            "type": "Kafka",
+            "bootstrapServers": "old.example:9092",
+            "security": {"protocol": "SASL_SSL"},
+        }
+        desired = {
+            "name": "kafka_confluent",
+            "type": "Kafka",
+            "bootstrapServers": "new.example:9092",
+            "security": {"protocol": "SASL_SSL"},
+        }
+        assert asp._connection_needs_update(existing, desired)
+
     def test_TC_ASP_KB_004_document_id_index_is_not_partial(self):
         """Issue #5 (2026-05-29): the events.knowledge_base.document_id
         unique index MUST be non-partial. ASP's $merge on:"document_id"

@@ -434,6 +434,108 @@ def _request_processor_stop_for_connection_update(
         )
 
 
+def _get_processor_state_for_connection_update(
+    api: AtlasAPI,
+    processor_name: str,
+    api_version: str,
+) -> str | None:
+    """Fetch processor state using a short timeout during connection updates."""
+    if not all(hasattr(api, attr) for attr in ("auth", "_url", "_headers")):
+        try:
+            resp = api.get(
+                f"/streams/{ASP_INSTANCE_NAME}/processor/{processor_name}",
+                api_version=api_version,
+            )
+            if resp.ok:
+                return resp.json().get("state", "")
+        except Exception:
+            return None
+        return None
+    try:
+        resp = requests.get(
+            api._url(f"/streams/{ASP_INSTANCE_NAME}/processor/{processor_name}"),
+            auth=api.auth,
+            headers=api._headers(api_version),
+            timeout=(5, 10),
+        )
+        if resp.ok:
+            return resp.json().get("state", "")
+    except requests.RequestException:
+        return None
+    return None
+
+
+def _list_values_equal(existing_value, desired_value) -> bool:
+    if existing_value is None:
+        return True
+    if isinstance(existing_value, list):
+        return existing_value == desired_value
+    if isinstance(desired_value, list):
+        return [existing_value] == desired_value
+    return existing_value == desired_value
+
+
+def _connection_needs_update(existing_conn: dict, desired_conn: dict) -> bool:
+    """Return True when non-secret connection settings drifted.
+
+    Atlas does not return connection secrets, so normal deploy reruns should not
+    rotate connections just to refresh passwords. That avoids stopping ASP
+    processors on every deploy. Operators can still force rotation by deleting
+    a connection or changing non-secret fields such as bootstrap server, cluster
+    name, type, provider, or endpoint URL.
+    """
+    if existing_conn.get("type") and existing_conn.get("type") != desired_conn.get("type"):
+        return True
+
+    conn_type = desired_conn.get("type")
+    if conn_type == "Kafka":
+        if not _list_values_equal(
+            existing_conn.get("bootstrapServers"),
+            desired_conn.get("bootstrapServers"),
+        ):
+            return True
+        existing_security = existing_conn.get("security") or {}
+        desired_security = desired_conn.get("security") or {}
+        if existing_security.get("protocol") and (
+            existing_security.get("protocol") != desired_security.get("protocol")
+        ):
+            return True
+        return False
+
+    if conn_type == "Cluster":
+        if existing_conn.get("clusterName") and (
+            existing_conn.get("clusterName") != desired_conn.get("clusterName")
+        ):
+            return True
+        existing_role = existing_conn.get("dbRoleToExecute") or {}
+        desired_role = desired_conn.get("dbRoleToExecute") or {}
+        for key in ("role", "type"):
+            if existing_role.get(key) and existing_role.get(key) != desired_role.get(key):
+                return True
+        return False
+
+    if conn_type == "SchemaRegistry":
+        if existing_conn.get("provider") and existing_conn.get("provider") != desired_conn.get("provider"):
+            return True
+        if not _list_values_equal(
+            existing_conn.get("schemaRegistryUrls"),
+            desired_conn.get("schemaRegistryUrls"),
+        ):
+            return True
+        return False
+
+    # Unknown/new connection types: be conservative only when visible fields
+    # disagree. Missing fields are treated as non-drift because Atlas may omit
+    # secrets or provider-managed defaults.
+    for key, desired_value in desired_conn.items():
+        if key in {"authentication", "schemaRegistryAuthentication", "headers"}:
+            continue
+        existing_value = existing_conn.get(key)
+        if existing_value is not None and existing_value != desired_value:
+            return True
+    return False
+
+
 def ensure_connections(
     api: AtlasAPI,
     cluster_name: str,
@@ -458,7 +560,8 @@ def ensure_connections(
     # Get existing connections
     resp = api.get(f"/streams/{ASP_INSTANCE_NAME}/connections")
     resp.raise_for_status()
-    existing = {c["name"] for c in resp.json().get("results", [])}
+    existing_by_name = {c["name"]: c for c in resp.json().get("results", [])}
+    existing = set(existing_by_name)
 
     # Strip SASL_SSL:// prefix if present (Terraform outputs include it, ASP API rejects it)
     clean_bootstrap = bootstrap_server
@@ -527,7 +630,12 @@ def ensure_connections(
     # If any connections need updating, stop active processors first.
     # Connections can't be deleted while processors that use them are STARTED.
     # Processors will be restarted by ensure_processors() which runs later.
-    connections_to_update = {c["name"] for c in connections if c["name"] in existing}
+    connections_to_update = {
+        c["name"]
+        for c in connections
+        if c["name"] in existing
+        and _connection_needs_update(existing_by_name.get(c["name"], {}), c)
+    }
     if connections_to_update:
         proc_api_ver = AtlasAPI.API_VERSION_PROCESSORS
         proc_resp = api.get(
@@ -576,18 +684,16 @@ def ensure_connections(
                 while pending and _time.monotonic() < poll_deadline:
                     _time.sleep(3)
                     for pname in list(pending):
-                        try:
-                            status_resp = api.get(
-                                f"/streams/{ASP_INSTANCE_NAME}/processor/{pname}",
-                                api_version=proc_api_ver,
-                            )
-                            if status_resp.ok:
-                                cur_state = status_resp.json().get("state", "")
-                                if cur_state in _TERMINAL:
-                                    pending.discard(pname)
-                                    print(f"  ✓ Stopped '{pname}'")
-                        except Exception:
-                            pass
+                        cur_state = _get_processor_state_for_connection_update(
+                            api,
+                            pname,
+                            proc_api_ver,
+                        )
+                        if cur_state in _TERMINAL:
+                            pending.discard(pname)
+                            print(f"  ✓ Stopped '{pname}'")
+                        elif cur_state:
+                            print(f"  [info] Processor '{pname}' still {cur_state}")
                 if pending:
                     raise RuntimeError(
                         f"Processor(s) {sorted(pending)} did not reach "
@@ -607,8 +713,12 @@ def ensure_connections(
     for conn in connections:
         name = conn["name"]
         if name in existing:
+            if name not in connections_to_update:
+                print(f"  ✓ Connection '{name}' already exists")
+                continue
             # Delete and recreate so credentials are always current
-            # (e.g. deploying to a different Confluent account)
+            # when non-secret connection settings changed (e.g. deploying to a
+            # different Confluent cluster or Atlas cluster).
             print(f"  Updating connection '{name}' (delete + recreate)...")
             del_resp = api.delete(f"/streams/{ASP_INSTANCE_NAME}/connections/{name}")
             if not del_resp.ok and del_resp.status_code != 404:

@@ -180,7 +180,12 @@ def test_TC_CRG_002_ensure_connections_raises_on_delete_failure():
     api = mock.MagicMock(spec=AtlasAPI)
     # Existing connections list (one to update)
     api.get = mock.MagicMock(return_value=FakeResp(200, {
-        "results": [{"name": "kafka_confluent"}],
+        "results": [{
+            "name": "kafka_confluent",
+            "type": "Kafka",
+            "bootstrapServers": "old.example:9092",
+            "security": {"protocol": "SASL_SSL"},
+        }],
     }))
     # DELETE fails with 500
     api.delete = mock.MagicMock(return_value=FakeResp(500, {"detail": "boom"}))
