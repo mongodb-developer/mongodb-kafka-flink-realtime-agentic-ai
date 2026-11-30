@@ -1887,11 +1887,18 @@ class TestPipelineResetReturnsFailure:
         assert (
             "TERRAFORM_DDL_RESOURCES" in source
         ), "pipeline_reset should define TERRAFORM_DDL_RESOURCES"
+        assert (
+            "TERRAFORM_DDL_REPLACE_PHASES" in source
+        ), "pipeline_reset should define ordered DDL replace phases"
         # Verify terraform apply -replace is used
         func_source = inspect.getsource(pipeline_reset._run_terraform_ddl_replace)
         assert (
             "-replace" in func_source
         ), "_run_terraform_ddl_replace should use terraform apply -replace"
+        phases = pipeline_reset.TERRAFORM_DDL_REPLACE_PHASES
+        assert phases[0] == ["confluent_flink_statement.ride_requests_table"]
+        assert phases[1] == ["confluent_flink_statement.windowed_traffic_view"]
+        assert "confluent_flink_statement.anomalies_sink_table" in phases[2]
         # Verify it's called in restart_flink_dml (DDL recreation happens after
         # schemas are registered, not during reset_pipeline cleanup)
         restart_source = inspect.getsource(pipeline_reset.restart_flink_dml)
@@ -1901,6 +1908,20 @@ class TestPipelineResetReturnsFailure:
         assert (
             "_drop_flink_catalog_tables" in restart_source
         ), "restart_flink_dml should call _drop_flink_catalog_tables"
+
+    def test_deploy_aborts_when_typed_restore_fails(self):
+        """Typed DDL restore failure must stop before DML submission."""
+        from scripts import deploy
+
+        src = inspect.getsource(deploy._create_flink_dml_statements)
+        failure_msg = "Could not restore typed tables via terraform"
+        failure_pos = src.find(failure_msg)
+        return_false_pos = src.find("return False", failure_pos)
+        dml_pos = src.find("for stmt_name in early_dml")
+        assert failure_pos != -1, "deploy must surface typed restore failure"
+        assert return_false_pos != -1, "deploy must return False on typed restore failure"
+        assert dml_pos != -1, "deploy must have DML submit loop"
+        assert return_false_pos < dml_pos, "restore failure must abort before DML submission"
 
 
 class TestPipelineResetDockerCheck:

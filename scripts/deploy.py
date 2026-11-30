@@ -2252,9 +2252,10 @@ def _create_flink_dml_statements(root: Path) -> bool:
                     pass
         if not ok:
             print(
-                "  [FAIL] Flink catalog validation failed. Terraform-managed "
-                "DDL did not restore all required objects; re-run deploy after "
-                "catalog propagation or inspect the failed object above."
+                "  [FAIL] Flink catalog validation failed. One or more required "
+                "objects are missing or still have a stale raw-byte/wrong schema. "
+                "Deploy stopped before DML. Inspect the failed object above, then "
+                "re-run deploy after catalog propagation."
             )
         return ok
 
@@ -2333,10 +2334,11 @@ def _create_flink_dml_statements(root: Path) -> bool:
                     return False
             else:
                 print(
-                    "  [warn] Could not restore typed tables via terraform "
-                    "-replace (agents state missing?) — DML may fail with "
-                    "column-not-found. Run 'uv run datagen' to recover."
+                    "  [FAIL] Could not restore typed tables via terraform "
+                    "-replace. Stopping before DML to avoid column-count or "
+                    "column-not-found failures."
                 )
+                return False
         except Exception as exc:
             print(f"  [warn] typed-table restore raised: {exc} (continuing)")
     else:
