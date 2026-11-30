@@ -357,6 +357,7 @@ class TestFlinkResources:
         sql = sql_file.read_text()
         assert "CREATE TABLE" in sql
         assert "anomalies_enriched" in sql
+        assert "detected_at" in sql
         assert "'changelog.mode' = 'append'" in sql
         # DDL only — must NOT contain INSERT or AS SELECT
         assert "INSERT INTO" not in sql, "CTAS file should be DDL only (no INSERT)"
@@ -368,6 +369,7 @@ class TestFlinkResources:
         sql = sql_file.read_text()
         assert "INSERT INTO" in sql
         assert "anomalies_enriched" in sql
+        assert "CURRENT_TIMESTAMP AS detected_at" in sql
 
     def test_anomalies_enriched_uses_voyage_embedding(self):
         """TC-RAG-002: RAG pipeline uses voyage_query_embedding (not llm_embedding_model)."""
