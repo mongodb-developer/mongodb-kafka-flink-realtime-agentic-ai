@@ -94,6 +94,8 @@ FLINK_CATALOG_TABLES = [
     "anomalies_sink",
 ]
 
+FLINK_CATALOG_VIEWS = {"windowed_traffic"}
+
 # CTAS-managed output tables. These are created by
 # `CREATE TABLE IF NOT EXISTS ... ('changelog.mode'='append')` DDL
 # (anomalies-enriched-ctas / completed-actions-ctas). They are NOT in
@@ -118,6 +120,21 @@ TERRAFORM_DDL_RESOURCES = [
     "confluent_flink_statement.anomalies_per_zone_table",
     "confluent_flink_statement.anomalies_sink_table",
     "confluent_flink_statement.zone_traffic_sink_table",
+]
+
+# Apply replacements in dependency-safe phases. Confluent Cloud Flink can mark
+# a DDL statement COMPLETED before the catalog object is immediately resolvable
+# by a dependent CREATE VIEW. Replacing ride_requests and windowed_traffic in a
+# single terraform apply can therefore race. Keep ride_requests first, then the
+# dependent windowed_traffic view, then independent output tables.
+TERRAFORM_DDL_REPLACE_PHASES = [
+    ["confluent_flink_statement.ride_requests_table"],
+    ["confluent_flink_statement.windowed_traffic_view"],
+    [
+        "confluent_flink_statement.anomalies_per_zone_table",
+        "confluent_flink_statement.zone_traffic_sink_table",
+        "confluent_flink_statement.anomalies_sink_table",
+    ],
 ]
 
 # Schema Registry subjects to delete (key + value for every pipeline topic).
@@ -317,10 +334,19 @@ def _drop_flink_catalog_tables(flink: dict) -> None:
     )
     for table in FLINK_CATALOG_TABLES:
         try:
-            client.drop_table(table, if_exists=True)
+            if table in FLINK_CATALOG_VIEWS:
+                # windowed_traffic is normally a VIEW, but Confluent Cloud can
+                # auto-register a raw-byte TABLE with the same name after topic
+                # recreation. Drop both shapes so CREATE VIEW IF NOT EXISTS
+                # cannot no-op against the stale table.
+                client.drop_view(table, if_exists=True)
+                time.sleep(1)
+                client.drop_table(table, if_exists=True)
+            else:
+                client.drop_table(table, if_exists=True)
             logger.info(f"Dropped Flink catalog entry '{table}'")
         except Exception as e:
-            logger.debug(f"drop_table({table}) raised: {e}")
+            logger.debug(f"drop catalog entry {table} raised: {e}")
         time.sleep(1)
 
 
@@ -356,39 +382,57 @@ def _drop_ctas_catalog_tables(flink: dict) -> None:
         time.sleep(1)
 
 
-def _run_terraform_ddl_replace(root: Path) -> bool:
+def _run_terraform_ddl_replace(root: Path, after_phase=None) -> bool:
     """Force-recreate Terraform-managed Flink DDL statements.
 
-    Uses `terraform apply -replace=...` to destroy and recreate the DDL
-    statements (CREATE TABLE, CREATE VIEW) so they pick up the new Kafka
-    topic schemas instead of stale auto-created raw-byte tables.
+    Uses dependency-safe `terraform apply -target=... -replace=...` phases to
+    destroy and recreate DDL statements (CREATE TABLE, CREATE VIEW) so they
+    pick up new Kafka topic schemas instead of stale auto-created raw-byte
+    tables. `-target` is intentional here: without it, replacing
+    ride_requests_table can still pull dependent windowed_traffic_view into the
+    same Terraform graph, racing Confluent Flink catalog propagation.
     """
     agents_dir = root / "terraform" / "agents"
     if not (agents_dir / "main.tf").exists():
         logger.warning("No agents terraform module — skipping DDL recreation")
         return False
 
-    cmd = ["terraform", "apply", "-auto-approve"]
-    for resource in TERRAFORM_DDL_RESOURCES:
-        cmd.extend(["-replace", resource])
-
-    try:
-        result = subprocess.run(
-            cmd,
-            cwd=agents_dir,
-            capture_output=True,
-            text=True,
-            timeout=300,
-        )
-        if result.returncode == 0:
-            logger.info("Terraform DDL statements recreated successfully")
-            return True
-        else:
-            logger.warning(f"Terraform apply failed: {result.stderr[:300]}")
+    for phase_index, phase in enumerate(TERRAFORM_DDL_REPLACE_PHASES):
+        cmd = ["terraform", "apply", "-auto-approve"]
+        for resource in phase:
+            cmd.extend(["-target", resource])
+            cmd.extend(["-replace", resource])
+        try:
+            result = subprocess.run(
+                cmd,
+                cwd=agents_dir,
+                capture_output=True,
+                text=True,
+                timeout=300,
+            )
+            if result.returncode != 0:
+                logger.warning(f"Terraform apply failed: {result.stderr[:1000]}")
+                return False
+            logger.info("Terraform DDL replace phase succeeded: %s", ", ".join(phase))
+        except Exception as e:
+            logger.warning(f"Terraform apply failed: {e}")
             return False
-    except Exception as e:
-        logger.warning(f"Terraform apply failed: {e}")
-        return False
+        if after_phase is not None:
+            try:
+                if not after_phase(phase_index, phase):
+                    logger.warning(
+                        "Terraform DDL replace phase validation failed: %s",
+                        ", ".join(phase),
+                    )
+                    return False
+            except Exception as e:
+                logger.warning(f"Terraform DDL replace phase validation raised: {e}")
+                return False
+        else:
+            # Let Confluent's catalog catch up before dependent DDL in the next phase.
+            time.sleep(10)
+    logger.info("Terraform DDL statements recreated successfully")
+    return True
 
 
 def _stop_flink_statement(stmt_name: str, flink: dict) -> None:

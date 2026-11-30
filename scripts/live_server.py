@@ -31,6 +31,7 @@ import re
 import sys
 import threading
 import time
+from urllib.parse import quote
 from typing import Any, Callable, Optional, Set
 
 logger = logging.getLogger("live_server")
@@ -487,8 +488,31 @@ def build_bootstrap_payload(client: Optional[Any]) -> dict:
     """
     from scripts.common import geo
 
+    from scripts.common.mongo_uri import load_env_defaults
+
+    env_defaults = load_env_defaults()
+    carto_key = (
+        os.environ.get("CARTO_API_KEY")
+        or env_defaults.get("CARTO_API_KEY")
+        or ""
+    ).strip()
+    map_config = {}
+    if carto_key:
+        encoded_key = quote(carto_key, safe="")
+        map_config = {
+            "carto_raster_url": (
+                "https://basemaps.cartocdn.com/rastertiles/voyager/"
+                "{z}/{x}/{y}.png?key=" + encoded_key
+            ),
+            "carto_style_url": (
+                "https://basemaps.cartocdn.com/gl/voyager-gl-style/style.json?key="
+                + encoded_key
+            ),
+        }
+
     payload: dict = {
         "connected": False,
+        "map": map_config,
         "geo": {
             "zones": geo.ZONE_COORDS,
             "river_waypoints": geo.RIVER_WAYPOINTS,

@@ -17,6 +17,7 @@ from scripts.common.http_auth import basic_auth_token
 
 import argparse
 import json
+import re
 import sys
 import threading
 import urllib.error
@@ -130,8 +131,13 @@ def _check_atlas_admin_auth(env: dict) -> CheckResult:
         return CheckResult("pass", f"project {proj} reachable")
     if resp.status_code == 401:
         return CheckResult(
-            "fail", "Atlas admin keys invalid (401)",
-            remediation="rotate keys at https://cloud.mongodb.com/v2#/preferences/publicApi",
+            "fail", "Atlas rejected the API key (401)",
+            remediation="Check the public and private key, and that your current IP is on the key's API Access List.",
+        )
+    if resp.status_code == 403:
+        return CheckResult(
+            "fail", "Atlas API key does not have enough access (403)",
+            remediation="The Atlas API key needs the Project Owner role on ATLAS_PROJECT_ID.",
         )
     if resp.status_code == 404:
         return CheckResult(
@@ -410,22 +416,49 @@ def _check_mongodb_reachable(env: dict) -> CheckResult:
             "warn", "no connection string set, skipping reachability check",
         )
     try:
-        from scripts.common.mongo import build_uri, get_client
+        from pymongo import MongoClient
+        from pymongo.errors import OperationFailure
+        from scripts.common.mongo import build_uri
     except ImportError:
         return CheckResult("warn", "mongo helper unavailable, skipping")
+    client = None
     try:
         full_uri = build_uri(
             uri,
             env.get("TF_VAR_mongodb_username", ""),
             env.get("TF_VAR_mongodb_password", ""),
         )
-        client = get_client(full_uri, app_name="streaming-agents-preflight")
+        client = MongoClient(
+            full_uri,
+            appName="streaming-agents-preflight",
+            serverSelectionTimeoutMS=5000,
+            connectTimeoutMS=10000,
+            socketTimeoutMS=20000,
+            retryWrites=True,
+            retryReads=True,
+            maxPoolSize=1,
+            minPoolSize=0,
+        )
         client.admin.command("ping")
+    except OperationFailure as e:
+        if getattr(e, "code", None) == 18:
+            return CheckResult(
+                "warn",
+                "ping failed: MongoDB authentication failed",
+                remediation="check TF_VAR_mongodb_username and TF_VAR_mongodb_password in .env",
+            )
+        return CheckResult(
+            "warn", f"ping failed: {type(e).__name__}: {e}",
+            remediation="check Atlas IP allowlist + cluster availability",
+        )
     except Exception as e:
         return CheckResult(
             "warn", f"ping failed: {type(e).__name__}: {e}",
             remediation="check Atlas IP allowlist + cluster availability",
         )
+    finally:
+        if client is not None:
+            client.close()
     return CheckResult("pass", "ping succeeded")
 
 
@@ -455,11 +488,17 @@ def _check_flink_rest_reachable(env: dict) -> CheckResult:
             "fail", f"connection error: {e}",
             remediation="check CONFLUENT_FLINK_REST_ENDPOINT and network reachability",
         )
-    # 200 / 401 / 403 indicate a real Flink REST endpoint. 404 means
-    # the URL is wrong (typo'd to an unrelated server).
+    # 200 / 401 / 403 indicate a real Flink REST endpoint. Confluent's
+    # regional Flink base host can return 404 at the root while still being
+    # the correct REST endpoint used with /sql/v1/... paths.
     if resp.status_code in (200, 401, 403):
         return CheckResult("pass", f"endpoint reachable (HTTP {resp.status_code})")
     if resp.status_code == 404:
+        if re.match(r"^https://flink\.[a-z0-9-]+\.[a-z0-9-]+\.confluent\.cloud/?$", url):
+            return CheckResult(
+                "pass",
+                "endpoint host matches Confluent Flink REST base (root returned HTTP 404)",
+            )
         return CheckResult(
             "fail", "endpoint returned 404 — not a Flink REST API",
             remediation="verify CONFLUENT_FLINK_REST_ENDPOINT in .env "
@@ -559,24 +598,62 @@ def _check_voyage_api_key(env: dict) -> CheckResult:
 
 
 def _check_aws_caller_identity(env: dict) -> CheckResult:
-    """`aws sts get-caller-identity` succeeds if AWS creds are usable."""
+    """`aws sts get-caller-identity` succeeds if AWS creds are usable.
+
+    The deploy stores Bedrock/AWS credentials in .env as TF_VAR_* values.
+    MCP deployment and Lightsail fallback both use the AWS CLI, so preflight
+    should validate those same values even when the caller's shell has no
+    ambient AWS_* exports.
+    """
+    import os
     import subprocess
-    try:
-        result = subprocess.run(
+    base_env = os.environ.copy()
+
+    def run_sts(run_env: dict) -> subprocess.CompletedProcess:
+        return subprocess.run(
             ["aws", "sts", "get-caller-identity"],
-            capture_output=True, text=True, timeout=10,
+            capture_output=True, text=True, timeout=10, env=run_env,
         )
+
+    try:
+        # Prefer ambient AWS CLI credentials. This supports AWS_PROFILE and
+        # fresh SSO exports without requiring users to copy them into .env first.
+        result = run_sts(base_env)
+        if result.returncode == 0:
+            return CheckResult("pass", "AWS credentials valid")
     except (FileNotFoundError, subprocess.TimeoutExpired) as e:
         return CheckResult(
             "fail", f"aws CLI not available: {e}",
             remediation="install awscli (`brew install awscli`)",
         )
-    if result.returncode == 0:
-        return CheckResult("pass", "AWS credentials valid")
+
+    key = (env.get("TF_VAR_aws_bedrock_access_key") or "").strip()
+    secret = (env.get("TF_VAR_aws_bedrock_secret_key") or "").strip()
+    token = (env.get("TF_VAR_aws_session_token") or "").strip()
+    region = (env.get("TF_VAR_cloud_region") or "us-east-1").strip() or "us-east-1"
+    if key and secret:
+        aws_env = base_env.copy()
+        aws_env["AWS_ACCESS_KEY_ID"] = key
+        aws_env["AWS_SECRET_ACCESS_KEY"] = secret
+        if token:
+            aws_env["AWS_SESSION_TOKEN"] = token
+        else:
+            aws_env.pop("AWS_SESSION_TOKEN", None)
+        aws_env["AWS_REGION"] = region
+        aws_env["AWS_DEFAULT_REGION"] = region
+        try:
+            result = run_sts(aws_env)
+            if result.returncode == 0:
+                return CheckResult("pass", "AWS credentials valid")
+        except (FileNotFoundError, subprocess.TimeoutExpired) as e:
+            return CheckResult(
+                "fail", f"aws CLI not available: {e}",
+                remediation="install awscli (`brew install awscli`)",
+            )
     err = (getattr(result, "stderr", "") or "").strip()
     return CheckResult(
         "fail", f"aws sts failed: {err[:120]}",
-        remediation="check AWS_ACCESS_KEY_ID/SECRET, profile, or `aws configure`",
+        remediation="refresh AWS SSO credentials in .env or check AWS_ACCESS_KEY_ID/SECRET, profile, or `aws configure`",
     )
 
 

@@ -40,6 +40,7 @@ class FlinkRestProtocol(Protocol):
     def list(self, prefix: str | None = None,
              phase: str | None = None) -> list[dict]: ...
     def drop_table(self, table_or_view: str, if_exists: bool = True) -> None: ...
+    def drop_view(self, view: str, if_exists: bool = True) -> None: ...
     def wait_for_phase(self, name: str, phase: str, timeout: int) -> dict: ...
     def force_failed_recreate(self, name: str, sql: str,
                               properties: dict | None = None) -> dict: ...
@@ -329,8 +330,8 @@ class FlinkRestClient:
         self._post_with_retry(self._statement_url(), body)
         return self.wait_for_phase(name, expect_phase, timeout=timeout)
 
-    def drop_table(self, table_or_view: str, if_exists: bool = True) -> None:
-        """Submit a synchronous DROP TABLE (or DROP VIEW) statement.
+    def _drop_relation(self, kind: str, relation: str, if_exists: bool = True) -> None:
+        """Submit a synchronous DROP TABLE or DROP VIEW statement.
 
         Uses a unique throwaway name to avoid colliding with prior drops.
 
@@ -339,10 +340,13 @@ class FlinkRestClient:
         re-raised so a deploy-time misconfiguration doesn't surface only
         as a warning. Network errors propagate after the retry layer.
         """
+        kind = kind.upper()
+        if kind not in {"TABLE", "VIEW"}:
+            raise ValueError(f"unsupported Flink relation kind: {kind!r}")
         kw = "IF EXISTS " if if_exists else ""
-        sql = f"DROP TABLE {kw}`{self.catalog}`.`{self.database}`.`{table_or_view}`;"
+        sql = f"DROP {kind} {kw}`{self.catalog}`.`{self.database}`.`{relation}`;"
         # Throwaway statement name — timestamp-based to avoid collision
-        drop_name = f"drop-{table_or_view.replace('_', '-')}-{int(time.time())}"
+        drop_name = f"drop-{kind.lower()}-{relation.replace('_', '-')}-{int(time.time())}"
         body = json.dumps({
             "name": drop_name,
             "spec": {
@@ -357,15 +361,23 @@ class FlinkRestClient:
         }).encode()
         try:
             self._post(self._statement_url(), body)
-            cli_output.info(f"[flink] DROP TABLE {kw}{table_or_view}")
+            cli_output.info(f"[flink] DROP {kind} {kw}{relation}")
         except urllib.error.HTTPError as e:
             if e.code == 404:
-                cli_output.info(f"[flink] DROP TABLE {table_or_view}: 404 (already gone)")
+                cli_output.info(f"[flink] DROP {kind} {relation}: 404 (already gone)")
                 return
             cli_output.error(
-                f"[flink] drop_table({table_or_view}) HTTP {e.code}: {e.reason}"
+                f"[flink] drop_{kind.lower()}({relation}) HTTP {e.code}: {e.reason}"
             )
             raise
+
+    def drop_table(self, table_or_view: str, if_exists: bool = True) -> None:
+        """Submit a synchronous DROP TABLE statement."""
+        self._drop_relation("TABLE", table_or_view, if_exists=if_exists)
+
+    def drop_view(self, view: str, if_exists: bool = True) -> None:
+        """Submit a synchronous DROP VIEW statement."""
+        self._drop_relation("VIEW", view, if_exists=if_exists)
 
     def force_failed_recreate(
         self,

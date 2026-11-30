@@ -1685,8 +1685,8 @@ class TestDeployFlinkDmlCatalogRestore:
             del_pos < submit_pos
         ), "force-delete of stale DML must run BEFORE the submit loop"
 
-    def test_TC_FIX_007b_drops_output_catalog_tables(self):
-        """#7: the 4 output catalog tables (windowed_traffic,
+    def test_TC_FIX_007b_drops_output_catalog_objects(self):
+        """#7: the output catalog objects (windowed_traffic view,
         anomalies_per_zone, zone_traffic_sink, anomalies_sink) must be
         dropped before the terraform -replace so the replace installs
         clean typed definitions."""
@@ -1701,7 +1701,8 @@ class TestDeployFlinkDmlCatalogRestore:
             "deploy flink_dml must reuse pipeline_reset.FLINK_CATALOG_TABLES "
             "to drop the clobbered output tables (Issue #7)"
         )
-        # The drop loop must call drop_table on each, then run the replace.
+        # The drop loop must use DROP VIEW for windowed_traffic and DROP TABLE
+        # for tables, then run the replace.
         drop_pos = src.find("_PR_CATALOG_TABLES")
         replace_pos = src.find("_run_terraform_ddl_replace")
         assert (
@@ -1711,6 +1712,26 @@ class TestDeployFlinkDmlCatalogRestore:
             "must DROP the clobbered catalog tables BEFORE terraform "
             "-replace reinstalls the typed definitions"
         )
+        assert "drop_view" in src, "windowed_traffic must be dropped with DROP VIEW"
+        assert "drop_table" in src, "tables must still be dropped with DROP TABLE"
+        assert "stale raw-byte TABLE" in src, (
+            "windowed_traffic restore must also handle stale raw-byte table phantoms"
+        )
+
+    def test_TC_FIX_007c_validates_catalog_before_dml(self):
+        """DDL restore must be validated before any DML is submitted."""
+        import inspect
+
+        from scripts import deploy
+
+        src = inspect.getsource(deploy._create_flink_dml_statements)
+        validate_pos = src.find("_validate_catalog_schemas")
+        dml_pos = src.find("for stmt_name in early_dml")
+        assert validate_pos != -1, "deploy must validate catalog objects before DML"
+        assert dml_pos != -1, "deploy must submit DML statements"
+        assert validate_pos < dml_pos, "catalog validation must happen before DML submission"
+        for obj in ("windowed_traffic", "anomalies_sink", "anomalies_enriched"):
+            assert obj in src, f"catalog validation should include {obj}"
 
 
 class TestPipelineResetDropsCtasTables:
@@ -1869,11 +1890,23 @@ class TestPipelineResetReturnsFailure:
         assert (
             "TERRAFORM_DDL_RESOURCES" in source
         ), "pipeline_reset should define TERRAFORM_DDL_RESOURCES"
+        assert (
+            "TERRAFORM_DDL_REPLACE_PHASES" in source
+        ), "pipeline_reset should define ordered DDL replace phases"
+        sig = inspect.signature(pipeline_reset._run_terraform_ddl_replace)
+        assert "after_phase" in sig.parameters
         # Verify terraform apply -replace is used
         func_source = inspect.getsource(pipeline_reset._run_terraform_ddl_replace)
         assert (
             "-replace" in func_source
         ), "_run_terraform_ddl_replace should use terraform apply -replace"
+        assert (
+            "-target" in func_source
+        ), "_run_terraform_ddl_replace should target each phase to avoid dependent DDL races"
+        phases = pipeline_reset.TERRAFORM_DDL_REPLACE_PHASES
+        assert phases[0] == ["confluent_flink_statement.ride_requests_table"]
+        assert phases[1] == ["confluent_flink_statement.windowed_traffic_view"]
+        assert "confluent_flink_statement.anomalies_sink_table" in phases[2]
         # Verify it's called in restart_flink_dml (DDL recreation happens after
         # schemas are registered, not during reset_pipeline cleanup)
         restart_source = inspect.getsource(pipeline_reset.restart_flink_dml)
@@ -1883,6 +1916,23 @@ class TestPipelineResetReturnsFailure:
         assert (
             "_drop_flink_catalog_tables" in restart_source
         ), "restart_flink_dml should call _drop_flink_catalog_tables"
+
+    def test_deploy_aborts_when_typed_restore_fails(self):
+        """Typed DDL restore failure must stop before DML submission."""
+        from scripts import deploy
+
+        src = inspect.getsource(deploy._create_flink_dml_statements)
+        failure_msg = "Could not restore typed tables via terraform"
+        failure_pos = src.find(failure_msg)
+        return_false_pos = src.find("return False", failure_pos)
+        dml_pos = src.find("for stmt_name in early_dml")
+        assert failure_pos != -1, "deploy must surface typed restore failure"
+        assert return_false_pos != -1, "deploy must return False on typed restore failure"
+        assert dml_pos != -1, "deploy must have DML submit loop"
+        assert return_false_pos < dml_pos, "restore failure must abort before DML submission"
+        assert "after_phase=_after_ddl_replace_phase" in src
+        assert "ride_requests restore" in src
+        assert "windowed_traffic restore" in src
 
 
 class TestPipelineResetDockerCheck:

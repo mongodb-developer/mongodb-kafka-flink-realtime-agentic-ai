@@ -49,6 +49,22 @@ def test_TC_PRE_001_atlas_admin_auth_401(monkeypatch):
     res = pre._check_atlas_admin_auth(env)
     assert res.status == "fail"
     assert "401" in res.message
+    assert "API Access List" in res.remediation
+
+
+def test_TC_PRE_001_atlas_admin_auth_403(monkeypatch):
+    pre = importlib.import_module("scripts.preflight")
+    import requests
+
+    def fake_get(*_a, **_kw):
+        return _StubResponse(403, "Forbidden")
+    monkeypatch.setattr(requests, "get", fake_get)
+    env = {"ATLAS_PUBLIC_KEY": "p", "ATLAS_PRIVATE_KEY": "s",
+           "ATLAS_PROJECT_ID": "id"}
+    res = pre._check_atlas_admin_auth(env)
+    assert res.status == "fail"
+    assert "403" in res.message
+    assert "Project Owner" in res.remediation
 
 
 def test_TC_PRE_001_atlas_admin_auth_missing_keys():
@@ -247,6 +263,68 @@ def test_TC_PRE_006_aws_fail(monkeypatch):
     assert res.status == "fail"
 
 
+def test_TC_PRE_006_aws_uses_tf_var_credentials(monkeypatch):
+    pre = importlib.import_module("scripts.preflight")
+    import subprocess
+
+    captured = {}
+
+    class StubFailed:
+        returncode = 255
+        stdout = ""
+        stderr = "Unable to locate credentials"
+
+    class StubCompleted:
+        returncode = 0
+        stdout = '{"UserId": "AID"}'
+
+    calls = {"n": 0}
+
+    def fake_run(*args, **kwargs):
+        calls["n"] += 1
+        captured.update(kwargs.get("env") or {})
+        if calls["n"] == 1:
+            return StubFailed()
+        return StubCompleted()
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    res = pre._check_aws_caller_identity({
+        "TF_VAR_aws_bedrock_access_key": "AKIA_TEST",
+        "TF_VAR_aws_bedrock_secret_key": "secret",
+        "TF_VAR_aws_session_token": "token",
+        "TF_VAR_cloud_region": "us-east-1",
+    })
+    assert res.status == "pass"
+    assert captured["AWS_ACCESS_KEY_ID"] == "AKIA_TEST"
+    assert captured["AWS_SECRET_ACCESS_KEY"] == "secret"
+    assert captured["AWS_SESSION_TOKEN"] == "token"
+    assert captured["AWS_DEFAULT_REGION"] == "us-east-1"
+
+
+def test_TC_PRE_006_aws_prefers_ambient_credentials(monkeypatch):
+    pre = importlib.import_module("scripts.preflight")
+    import subprocess
+
+    captured = {}
+
+    class StubCompleted:
+        returncode = 0
+        stdout = '{"UserId": "AID"}'
+
+    def fake_run(*args, **kwargs):
+        captured.update(kwargs.get("env") or {})
+        return StubCompleted()
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    res = pre._check_aws_caller_identity({
+        "TF_VAR_aws_bedrock_access_key": "STALE",
+        "TF_VAR_aws_bedrock_secret_key": "stale",
+        "TF_VAR_aws_session_token": "stale",
+    })
+    assert res.status == "pass"
+    assert captured.get("AWS_ACCESS_KEY_ID") != "STALE"
+
+
 # ---------------------------------------------------------------------------
 # TC-PRE-003: _check_flink_rest_reachable
 # ---------------------------------------------------------------------------
@@ -282,6 +360,22 @@ def test_TC_PRE_003_flink_rest_unreachable(monkeypatch):
     }
     res = pre._check_flink_rest_reachable(env)
     assert res.status == "fail"
+
+
+def test_TC_PRE_003_flink_rest_base_host_404_is_valid(monkeypatch):
+    pre = importlib.import_module("scripts.preflight")
+    import requests
+
+    def fake_get(*_a, **_kw):
+        return _StubResponse(404)
+    monkeypatch.setattr(requests, "get", fake_get)
+    env = {
+        "CONFLUENT_FLINK_REST_ENDPOINT": "https://flink.us-east-1.aws.confluent.cloud",
+        "CONFLUENT_FLINK_API_KEY": "k",
+        "CONFLUENT_FLINK_API_SECRET": "s",
+    }
+    res = pre._check_flink_rest_reachable(env)
+    assert res.status == "pass"
 
 
 # ---------------------------------------------------------------------------

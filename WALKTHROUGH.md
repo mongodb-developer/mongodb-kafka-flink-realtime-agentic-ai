@@ -1,6 +1,6 @@
 # Atlas-Enhanced Agentic Fleet Management: Walkthrough
 
-This walkthrough guides you through the full streaming agents pipeline: real-time anomaly detection, RAG enrichment with Vector Search, autonomous agent dispatch, and bidirectional data flow between Confluent Cloud and MongoDB Atlas.
+This walkthrough guides you through the full real-time agent pipeline with MongoDB Atlas as the agent's operational state, context and action log, fed by Kafka and Flink on Confluent Cloud.
 
 ### What This Demo Showcases
 
@@ -23,11 +23,13 @@ winget install astral-sh.uv Git.Git Docker.DockerDesktop Hashicorp.Terraform Con
 ```
 
 Once software is installed, you'll need:
-- **LLM Access:** AWS Bedrock API keys
+- **LLM Access:** AWS Bedrock API keys. For AWS SSO, use AWS access portal → your account → Command line or programmatic access, Option 1. Copy `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, and `AWS_SESSION_TOKEN` into `TF_VAR_aws_bedrock_access_key`, `TF_VAR_aws_bedrock_secret_key`, and `TF_VAR_aws_session_token`.
 - **MongoDB Atlas:** M10+ cluster with ASP and Voyage AI enabled on your Atlas project
 - **Voyage AI API Key:** Available from your MongoDB Atlas project settings
-- **Atlas Admin API Key:** Public/private key pair with Project Owner permissions
-- **AWS credentials:** For MCP server auto-deployment (Docker + AWS CLI must be installed)
+- **Atlas Admin API Key:** Project API key public/private pair with Project Owner permissions. In Atlas, open your project, then go to Security → Project Identity & Access → Applications → API Keys → Create API Key. Change the default Project Read Only permission to Project Owner, copy the private key immediately, and add your current IP to the key's API Access List.
+- **AWS credentials:** For MCP server auto-deployment. Docker and AWS CLI must be installed. `scripts/mcp_deploy.py` uses the AWS CLI, so set the same three AWS export lines in your shell or set `AWS_PROFILE` to an SSO profile.
+
+AWS SSO credentials expire after about 12 hours. Refresh them and rerun `uv run deploy` because the Flink Bedrock connection keeps the values it was deployed with.
 
 > [!WARNING]
 >
@@ -38,9 +40,14 @@ Once software is installed, you'll need:
 First, clone the repo:
 
 ```bash
-git clone https://github.com/mongodb-partners/mongodb-confluent-streaming-agents-qs.git
-cd mongodb-confluent-streaming-agents-qs
+git clone https://github.com/mongodb-developer/mongodb-kafka-flink-realtime-agentic-ai.git
+cd mongodb-kafka-flink-realtime-agentic-ai
+cp .env.example .env
+confluent login
 ```
+
+Open `.env` and fill in any credentials you already have. The deploy wizard prompts for missing values and saves them back to `.env`.
+Run `confluent login` once on this machine. It opens a browser SSO flow and saves the CLI session used by the deploy preflight.
 
 Run the deployment script:
 
@@ -49,7 +56,7 @@ uv run deploy
 ```
 
 The deployment script will prompt you for:
-- AWS Bedrock API keys
+- AWS Bedrock API keys and the session token for temporary SSO credentials
 - MongoDB Atlas connection string, username, and password
 - **Atlas Admin API keys** (public key, private key, project ID, cluster name)
 - Voyage AI API key
@@ -61,7 +68,7 @@ The deploy script handles the complete setup in one pass:
 3. **Credentials:** Kafka and Schema Registry credentials are saved to `.env` for CLI tools
 4. **Atlas Stream Processing** is provisioned automatically after Terraform completes:
    - Creates an ASP stream processing instance (SP10)
-   - Registers connection entries (Kafka, Atlas cluster, Voyage AI, two DLQ connections, Schema Registry)
+   - Registers connection entries (Kafka, Atlas cluster, two DLQ connections, Schema Registry)
    - Pre-creates required Kafka topics (`event_documents`, `completed_actions`, `zone_traffic_sink`, `anomalies_sink`)
    - Starts 5 stream processors: `event_publication_to_kafka`,
      `dispatch_log_ingestion`, `zone_traffic_ingestion`, `anomalies_ingestion`,

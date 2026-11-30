@@ -3,9 +3,9 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "mongodb-confluent-streaming-agents-qs"
+name = "mongodb-kafka-flink-realtime-agentic-ai"
 version = "1.0.0"
-description = "MongoDB Atlas + Confluent Streaming Agents Quickstart. Real-time data meets Agentic AI."
+description = "Build a real-time AI agent with MongoDB Atlas, Kafka, and Flink."
 readme = "README.md"
 authors = [
     {name = "MongoDB", email = "mohammaddaoud.farooqi@mongodb.com"},
@@ -88,10 +88,10 @@ surge = "scripts.surge:main"
 nudge = "scripts.nudge:main"
 
 [project.urls]
-Homepage = "https://github.com/mongodb-partners/mongodb-confluent-streaming-agents-qs"
-Repository = "https://github.com/mongodb-partners/mongodb-confluent-streaming-agents-qs"
-Documentation = "https://github.com/mongodb-partners/mongodb-confluent-streaming-agents-qs#readme"
-Issues = "https://github.com/mongodb-partners/mongodb-confluent-streaming-agents-qs/issues"
+Homepage = "https://github.com/mongodb-developer/mongodb-kafka-flink-realtime-agentic-ai"
+Repository = "https://github.com/mongodb-developer/mongodb-kafka-flink-realtime-agentic-ai"
+Documentation = "https://github.com/mongodb-developer/mongodb-kafka-flink-realtime-agentic-ai#readme"
+Issues = "https://github.com/mongodb-developer/mongodb-kafka-flink-realtime-agentic-ai/issues"
 
 # Hatchling build configuration
 [tool.hatch.build.targets.wheel]

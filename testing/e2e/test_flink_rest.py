@@ -162,6 +162,9 @@ class FakeFlinkRestClient:
     def drop_table(self, table_or_view, if_exists=True):
         return None
 
+    def drop_view(self, view, if_exists=True):
+        return None
+
     def wait_for_phase(self, name, phase, timeout):
         return {}
 
@@ -174,7 +177,7 @@ def test_TC_FRC_PARITY_001_signature_parity():
     real_cls = mod.FlinkRestClient
     fake_cls = FakeFlinkRestClient
     for method in ("submit", "delete_and_wait", "get", "list",
-                   "drop_table", "wait_for_phase", "force_failed_recreate"):
+                   "drop_table", "drop_view", "wait_for_phase", "force_failed_recreate"):
         real = inspect.signature(getattr(real_cls, method))
         fake = inspect.signature(getattr(fake_cls, method))
         # Parameter names + defaults must align (return annotation is allowed

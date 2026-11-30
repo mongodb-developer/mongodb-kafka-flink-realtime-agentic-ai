@@ -180,7 +180,12 @@ def test_TC_CRG_002_ensure_connections_raises_on_delete_failure():
     api = mock.MagicMock(spec=AtlasAPI)
     # Existing connections list (one to update)
     api.get = mock.MagicMock(return_value=FakeResp(200, {
-        "results": [{"name": "kafka_confluent"}],
+        "results": [{
+            "name": "kafka_confluent",
+            "type": "Kafka",
+            "bootstrapServers": "old.example:9092",
+            "security": {"protocol": "SASL_SSL"},
+        }],
     }))
     # DELETE fails with 500
     api.delete = mock.MagicMock(return_value=FakeResp(500, {"detail": "boom"}))
@@ -189,15 +194,14 @@ def test_TC_CRG_002_ensure_connections_raises_on_delete_failure():
     # Fake creds so connections are populated
     # M-NEW-13 (pass-6): assert on the specific failing connection
     # identity, not just any RuntimeError with a generic word match.
-    # A regression that raises early (e.g. "voyage_api_key invalid")
-    # would otherwise pass.
+    # A regression that raises early for an unrelated connection would
+    # otherwise pass.
     with pytest.raises(RuntimeError) as exc_info:
         ensure_connections(
             api,
             cluster_name="Cluster0",
             bootstrap_server="k.example:9092",
             confluent_api_key="k", confluent_api_secret="s",
-            voyage_api_key="vk",
             schema_registry_url="https://sr.example",
             schema_registry_key="srk",
             schema_registry_secret="srs",
@@ -318,31 +322,21 @@ def test_TC_CRG_015b_anomalies_ingestion_has_validate():
 # ---------------------------------------------------------------------------
 
 
-def test_TC_CRG_016_knowledge_base_pipeline_guards_embedding_shape():
-    """REQ-CRG-016: when Voyage returns a malformed response (no data
-    array, error body), the embedding extraction produces null. The
-    pipeline must guard the embedding shape before $merge so null
-    embeddings don't pollute knowledge_base.
+def test_TC_CRG_016_knowledge_base_population_no_asp_https_pipeline():
+    """REQ-CRG-016: the broken Voyage $https ASP pipeline must stay removed.
 
-    Either a $match guard or a $validate stage (preferred — DLQ rather
-    than silent drop) is acceptable.
+    Knowledge-base embeddings are populated in Python by populate_knowledge_base,
+    which fails the seed step cleanly if Voyage returns malformed embeddings.
     """
-    from scripts.asp_setup import _pipeline_event_knowledge_base
+    import inspect
+    import scripts.asp_setup as asp
 
-    pipeline = _pipeline_event_knowledge_base()
-    merge_idx = next(i for i, s in enumerate(pipeline) if "$merge" in s)
-    # Look for either $validate or $match before $merge that references
-    # the embedding field.
-    pre_merge_guard = None
-    for s in pipeline[:merge_idx]:
-        s_str = str(s)
-        if ("$validate" in s or "$match" in s) and "embedding" in s_str:
-            pre_merge_guard = s
-            break
-    assert pre_merge_guard is not None, (
-        "Pipeline must include $validate or $match guarding embedding "
-        "shape before $merge. REQ-CRG-016."
-    )
+    assert not hasattr(asp, "_pipeline_event_knowledge_base")
+    src = inspect.getsource(asp.ensure_connections)
+    assert "voyage_ai" not in src
+    pop_src = inspect.getsource(asp.populate_knowledge_base)
+    assert "embedding" in pop_src
+    assert "events.knowledge_base" in pop_src
 
 
 # ---------------------------------------------------------------------------

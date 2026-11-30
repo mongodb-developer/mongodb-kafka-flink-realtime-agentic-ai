@@ -24,9 +24,9 @@ sys.path.insert(0, str(PROJECT_ROOT))
 from scripts.asp_setup import (
     SEED_EVENTS,
     _pipeline_dispatch_log,
-    _pipeline_event_knowledge_base,
     _pipeline_event_publication,
     main,
+    populate_knowledge_base,
     run_asp_setup,
     run_asp_teardown,
 )
@@ -81,67 +81,29 @@ class TestASPCLI:
         assert "argparse" in source, "asp-setup should support CLI argument overrides"
 
 
-# ── TC-ASP-004 through TC-ASP-007: Pipeline Structure ───────────────────────
-class TestPipelineEventKnowledgeBase:
-    """Tests for Pipeline 1: event_knowledge_base_population."""
+# ── TC-ASP-004 through TC-ASP-007: Removed KB ASP pipeline ───────────────────
+class TestRemovedEventKnowledgeBasePipeline:
+    """The broken Voyage $https ASP pipeline must stay removed."""
 
-    @pytest.fixture
-    def pipeline(self):
-        return _pipeline_event_knowledge_base()
+    def test_pipeline_builder_removed(self):
+        """TC-ASP-004: event_knowledge_base_population has no pipeline builder."""
+        import scripts.asp_setup as asp
 
-    def test_pipeline_has_9_stages(self, pipeline):
-        """TC-ASP-004: Pipeline 1 has 9 stages.
+        assert not hasattr(asp, "_pipeline_event_knowledge_base")
 
-        - REQ-R-105 (provenance fields): an extra $addFields stage
-          stamps embedded_at, embedding_model, embedding_dim,
-          schema_version onto each document.
-        - REQ-CRG-016: a $validate stage between the embedding
-          extraction and the provenance $addFields catches malformed
-          Voyage responses (no `data` array → null embedding) and
-          routes them to DLQ rather than letting nulls reach $merge.
-        """
-        assert len(pipeline) == 9, f"Expected 9 stages, got {len(pipeline)}"
-        stage_types = [list(s.keys())[0] for s in pipeline]
-        assert stage_types == [
-            "$source",
-            "$validate",
-            "$addFields",
-            "$https",
-            "$addFields",
-            "$validate",
-            "$addFields",
-            "$project",
-            "$merge",
-        ]
+    def test_voyage_connection_not_registered(self):
+        """TC-ASP-005: ASP setup no longer creates the unused voyage_ai connection."""
+        import inspect
+        import scripts.asp_setup as asp
 
-    def test_source_uses_coll_and_config_fullDocument(self, pipeline):
-        """TC-ASP-005: $source uses 'coll' (not 'collection') and fullDocument inside config."""
-        source = pipeline[0]["$source"]
-        assert (
-            source["coll"] == "calendar"
-        ), f"Expected coll='calendar', got {source.get('coll')}"
-        assert "collection" not in source, "$source should use 'coll', not 'collection'"
-        assert "config" in source, "fullDocument should be inside 'config' object"
-        assert source["config"]["fullDocument"] == "updateLookup"
-        # Verify fullDocument is NOT at top level
-        assert "fullDocument" not in source or "config" in source
+        src = inspect.getsource(asp.ensure_connections)
+        assert "voyage_ai" not in src
 
-    def test_https_uses_payload_not_body(self, pipeline):
-        """TC-ASP-006: $https uses 'payload' (array of stages), not 'body'."""
-        https_stage = next(s["$https"] for s in pipeline if "$https" in s)
-        assert "payload" in https_stage, "$https should use 'payload'"
-        assert "body" not in https_stage, "$https should NOT use 'body'"
-        assert isinstance(https_stage["payload"], list), "payload should be a list"
-        assert len(https_stage["payload"]) > 0, "payload should not be empty"
-
-    def test_merge_uses_coll_not_collection(self, pipeline):
-        """TC-ASP-007: $merge uses 'coll' (not 'collection')."""
-        merge = pipeline[-1]["$merge"]
-        into = merge["into"]
-        assert "coll" in into, "$merge.into should use 'coll'"
-        assert "collection" not in into, "$merge.into should NOT use 'collection'"
-        assert into["coll"] == "knowledge_base"
-        assert into["db"] == "events"
+    def test_python_kb_population_keeps_voyage_parameters(self):
+        """TC-ASP-006: Python seeding still accepts Voyage key and endpoint."""
+        sig = inspect.signature(populate_knowledge_base)
+        assert "voyage_api_key" in sig.parameters
+        assert "voyage_api_endpoint" in sig.parameters
 
 
 class TestPipelineEventPublication:
@@ -394,14 +356,6 @@ class TestProgrammaticAPI:
 
 # ── TC-ASP-014: fullDocumentOnly in pipelines ────────────────────────────
 class TestFullDocumentOnly:
-    def test_pipeline1_has_fullDocumentOnly(self):
-        """TC-ASP-014: Pipeline 1 $source has fullDocumentOnly: True."""
-        pipeline = _pipeline_event_knowledge_base()
-        config = pipeline[0]["$source"]["config"]
-        assert (
-            config.get("fullDocumentOnly") is True
-        ), "$source config should have fullDocumentOnly: True"
-
     def test_pipeline2_has_fullDocumentOnly(self):
         """TC-ASP-014b: Pipeline 2 $source has fullDocumentOnly: True."""
         pipeline = _pipeline_event_publication()
@@ -425,6 +379,7 @@ class TestKafkaTopicPreCreation:
 
         assert "event_documents" in REQUIRED_KAFKA_TOPICS
         assert "completed_actions" in REQUIRED_KAFKA_TOPICS
+        assert "anomalies_enriched" in REQUIRED_KAFKA_TOPICS
 
     def test_ensure_kafka_topics_is_callable(self):
         """TC-ASP-015b: ensure_kafka_topics function exists."""
@@ -803,7 +758,7 @@ class TestKafkaTopicPreCreationExtended:
     """Tests for REQUIRED_KAFKA_TOPICS including new pipeline topics."""
 
     def test_required_topics_include_sink_topics(self):
-        """TC-KT-001: REQUIRED_KAFKA_TOPICS includes zone_traffic_sink and anomalies_sink."""
+        """TC-KT-001: REQUIRED_KAFKA_TOPICS includes all ASP source/sink topics."""
         from scripts.asp_setup import REQUIRED_KAFKA_TOPICS
 
         assert (
@@ -815,6 +770,7 @@ class TestKafkaTopicPreCreationExtended:
         # Verify existing topics still present
         assert "event_documents" in REQUIRED_KAFKA_TOPICS
         assert "completed_actions" in REQUIRED_KAFKA_TOPICS
+        assert "anomalies_enriched" in REQUIRED_KAFKA_TOPICS
 
 
 # ── TC-KT-REST-*: REST API-based topic pre-creation ──────────────────────────
@@ -971,48 +927,18 @@ class TestDispatchLogIdempotency:
 
 
 class TestKnowledgeBaseProvenance:
-    """REQ-R-105: knowledge_base merges include embedding provenance."""
+    """REQ-R-105: Python knowledge_base seeding includes embedding provenance."""
 
-    @pytest.fixture
-    def pipeline(self):
-        from scripts.asp_setup import _pipeline_event_knowledge_base
+    def test_python_population_writes_provenance(self):
+        """TC-R-105a: populate_knowledge_base stamps provenance fields."""
+        import inspect
+        import scripts.asp_setup as asp
 
-        return _pipeline_event_knowledge_base()
-
-    def test_provenance_addfields_present(self, pipeline):
-        """TC-R-105a: a $addFields stage stamps embedded_at, embedding_model, embedding_dim, schema_version."""
-        provenance_keys = {
-            "embedded_at",
-            "embedding_model",
-            "embedding_dim",
-            "schema_version",
-        }
-        found = False
-        for stage in pipeline:
-            if "$addFields" in stage:
-                if provenance_keys.issubset(stage["$addFields"].keys()):
-                    found = True
-                    addf = stage["$addFields"]
-                    assert addf["embedding_model"] == "voyage-4"
-                    assert addf["embedding_dim"] == 1024
-                    assert addf["schema_version"] == 1
-                    # Issue #11 (2026-05-29): $$NOW is REJECTED by ASP
-                    # $addFields ("Builtin variable '$$NOW' is not
-                    # available") — it sent every doc to the DLQ and left
-                    # knowledge_base empty. embedded_at now uses the
-                    # per-document stream timestamp, which ASP supports.
-                    assert addf["embedded_at"] == "$_stream_meta.source.ts"
-                    break
-        assert found, (
-            "knowledge_base pipeline must include $addFields with embedded_at, "
-            "embedding_model, embedding_dim, schema_version (REQ-R-105)"
-        )
-
-    def test_project_includes_provenance(self, pipeline):
-        """TC-R-105b: $project allow-list keeps provenance fields."""
-        proj = next(s["$project"] for s in pipeline if "$project" in s)
-        for f in ("embedded_at", "embedding_model", "embedding_dim", "schema_version"):
-            assert f in proj, f"$project must allow-list {f}"
+        src = inspect.getsource(asp.populate_knowledge_base)
+        for field in ("embedded_at", "embedding_model", "embedding_dim", "schema_version"):
+            assert field in src
+        assert '"embedding_model": "voyage-4"' in src
+        assert '"schema_version": 1' in src
 
 
 class TestUrlSafeDocumentId:
@@ -1024,11 +950,11 @@ class TestUrlSafeDocumentId:
     """
 
     def test_pipeline_does_not_use_regex_replace(self):
-        """TC-BUG-301c: pipeline must NOT use $regexReplace (invalid in ASP)."""
-        from scripts.asp_setup import _pipeline_event_knowledge_base
+        """TC-BUG-301c: ASP setup must NOT use $regexReplace."""
+        import inspect
+        import scripts.asp_setup as asp
 
-        pipeline = _pipeline_event_knowledge_base()
-        as_str = str(pipeline)
+        as_str = inspect.getsource(asp)
         assert "$regexReplace" not in as_str, (
             "BUG-301: $regexReplace is not a valid ASP operator. "
             "document_id must be precomputed in Python at seed time."
@@ -1607,7 +1533,7 @@ class TestEnsureKnowledgeBaseCollectionBeforeVectorIndex:
 
         # Check each pipeline builder's source for the $$NOW variable.
         for fn_name in (
-            "_pipeline_event_knowledge_base",
+            "_pipeline_event_publication",
             "_pipeline_dispatch_log",
             "_pipeline_zone_traffic_ingestion",
             "_pipeline_anomalies_ingestion",
@@ -1632,13 +1558,9 @@ class TestEnsureKnowledgeBaseCollectionBeforeVectorIndex:
 
         import scripts.asp_setup as asp
 
-        # At least the KB-population and the two window-ingestion pipelines
-        # must reference the stream timestamp for their timestamp field.
-        kb_src = inspect.getsource(asp._pipeline_event_knowledge_base)
-        assert "_stream_meta.source.ts" in kb_src, (
-            "event_knowledge_base_population must set embedded_at from "
-            "$_stream_meta.source.ts (ASP-supported), not $$NOW"
-        )
+        # The old KB ASP pipeline is gone, so only streaming ingestion
+        # pipelines should need stream metadata timestamps.
+        assert not hasattr(asp, "_pipeline_event_knowledge_base")
 
     def test_TC_ASP_NOW_003_toDate_conversions_preserved(self):
         """Issue #11 regression guard: removing $$NOW must NOT remove the
@@ -1704,6 +1626,125 @@ class TestEnsureKnowledgeBaseCollectionBeforeVectorIndex:
         assert (
             stop_pos < delete_pos
         ), "must stop + wait for processors BEFORE deleting connections"
+
+    def test_TC_ASP_CONN_003_stop_request_has_short_timeout(self):
+        """Connection update must not block for AtlasAPI's long default timeout."""
+        import inspect
+
+        import scripts.asp_setup as asp
+
+        helper_src = inspect.getsource(asp._request_processor_stop_for_connection_update)
+        ensure_src = inspect.getsource(asp.ensure_connections)
+        assert "timeout=(5, 15)" in helper_src
+        assert "requests.Timeout" in helper_src
+        assert "will poll current state" in helper_src
+        assert "_request_processor_stop_for_connection_update" in ensure_src
+
+    def test_TC_ASP_CONN_004_state_poll_has_short_timeout(self):
+        """Connection update state polling must not block on AtlasAPI defaults."""
+        import inspect
+
+        import scripts.asp_setup as asp
+
+        helper_src = inspect.getsource(asp._get_processor_state_for_connection_update)
+        ensure_src = inspect.getsource(asp.ensure_connections)
+        assert "timeout=(5, 10)" in helper_src
+        assert "requests.get" in helper_src
+        assert "still {cur_state}" in ensure_src
+        assert "_get_processor_state_for_connection_update" in ensure_src
+
+    def test_TC_ASP_CONN_005_existing_matching_connections_do_not_stop_processors(self):
+        """Matching existing connections should not force processor stops."""
+        import scripts.asp_setup as asp
+
+        class FakeResp:
+            def __init__(self, status_code=200, body=None):
+                self.status_code = status_code
+                self.ok = 200 <= status_code < 300
+                self._body = body or {}
+                self.text = str(self._body)
+
+            def json(self):
+                return self._body
+
+            def raise_for_status(self):
+                if not self.ok:
+                    raise RuntimeError(f"HTTP {self.status_code}")
+
+        class FakeAPI:
+            def __init__(self):
+                self.get_paths = []
+                self.post_calls = []
+                self.delete_calls = []
+
+            def get(self, path, api_version=None):
+                self.get_paths.append(path)
+                if path.endswith("/connections"):
+                    return FakeResp(200, {"results": [
+                        {
+                            "name": "kafka_confluent",
+                            "type": "Kafka",
+                            "bootstrapServers": "k.example:9092",
+                            "security": {"protocol": "SASL_SSL"},
+                        },
+                        {
+                            "name": "atlas_cluster",
+                            "type": "Cluster",
+                            "clusterName": "Cluster0",
+                            "dbRoleToExecute": {"role": "readWriteAnyDatabase", "type": "BUILT_IN"},
+                        },
+                        {
+                            "name": "events_dlq",
+                            "type": "Cluster",
+                            "clusterName": "Cluster0",
+                            "dbRoleToExecute": {"role": "readWriteAnyDatabase", "type": "BUILT_IN"},
+                        },
+                        {
+                            "name": "fleet_dlq",
+                            "type": "Cluster",
+                            "clusterName": "Cluster0",
+                            "dbRoleToExecute": {"role": "readWriteAnyDatabase", "type": "BUILT_IN"},
+                        },
+                    ]})
+                raise AssertionError(f"unexpected GET {path}")
+
+            def post(self, *args, **kwargs):
+                self.post_calls.append((args, kwargs))
+                return FakeResp(201)
+
+            def delete(self, *args, **kwargs):
+                self.delete_calls.append((args, kwargs))
+                return FakeResp(200)
+
+        api = FakeAPI()
+        asp.ensure_connections(
+            api,
+            cluster_name="Cluster0",
+            bootstrap_server="k.example:9092",
+            confluent_api_key="key",
+            confluent_api_secret="secret",
+        )
+        assert not any(path.endswith("/processors") for path in api.get_paths)
+        assert not api.post_calls
+        assert not api.delete_calls
+
+    def test_TC_ASP_CONN_006_drifted_connection_triggers_rotation(self):
+        """Changed non-secret connection settings still trigger rotation."""
+        import scripts.asp_setup as asp
+
+        existing = {
+            "name": "kafka_confluent",
+            "type": "Kafka",
+            "bootstrapServers": "old.example:9092",
+            "security": {"protocol": "SASL_SSL"},
+        }
+        desired = {
+            "name": "kafka_confluent",
+            "type": "Kafka",
+            "bootstrapServers": "new.example:9092",
+            "security": {"protocol": "SASL_SSL"},
+        }
+        assert asp._connection_needs_update(existing, desired)
 
     def test_TC_ASP_KB_004_document_id_index_is_not_partial(self):
         """Issue #5 (2026-05-29): the events.knowledge_base.document_id

@@ -378,22 +378,178 @@ def ensure_asp_instance(api: AtlasAPI, cluster_name: str) -> dict:
 
 
 # -- Connection Registry ------------------------------------------------------
+def _request_processor_stop_for_connection_update(
+    api: AtlasAPI,
+    processor_name: str,
+    api_version: str,
+) -> None:
+    """Request processor stop without blocking connection rotation.
+
+    Atlas can take a long time to respond to `:stop` while another processor
+    lifecycle operation is settling. The polling loop in ensure_connections is
+    the source of truth, so keep this request short and continue polling on
+    timeout, lock conflicts, or other transient errors.
+    """
+    if not all(hasattr(api, attr) for attr in ("auth", "_url", "_headers")):
+        try:
+            api.post(
+                f"/streams/{ASP_INSTANCE_NAME}/processor/{processor_name}:stop",
+                {},
+                api_version=api_version,
+            )
+        except Exception as exc:
+            print(
+                f"    [warn] :stop {processor_name} raised {type(exc).__name__} "
+                "(will poll current state)"
+            )
+        return
+    try:
+        resp = requests.post(
+            api._url(f"/streams/{ASP_INSTANCE_NAME}/processor/{processor_name}:stop"),
+            auth=api.auth,
+            headers=api._headers(api_version),
+            json={},
+            timeout=(5, 15),
+        )
+        if resp.status_code in (200, 202, 204, 409):
+            if resp.status_code == 409:
+                print(
+                    f"    [warn] :stop {processor_name} returned HTTP 409 "
+                    "(will poll current state)"
+                )
+            return
+        print(
+            f"    [warn] :stop {processor_name} returned HTTP {resp.status_code} "
+            "(will poll current state)"
+        )
+    except requests.Timeout:
+        print(
+            f"    [warn] :stop {processor_name} timed out "
+            "(will poll current state)"
+        )
+    except requests.RequestException as exc:
+        print(
+            f"    [warn] :stop {processor_name} raised {type(exc).__name__} "
+            "(will poll current state)"
+        )
+
+
+def _get_processor_state_for_connection_update(
+    api: AtlasAPI,
+    processor_name: str,
+    api_version: str,
+) -> str | None:
+    """Fetch processor state using a short timeout during connection updates."""
+    if not all(hasattr(api, attr) for attr in ("auth", "_url", "_headers")):
+        try:
+            resp = api.get(
+                f"/streams/{ASP_INSTANCE_NAME}/processor/{processor_name}",
+                api_version=api_version,
+            )
+            if resp.ok:
+                return resp.json().get("state", "")
+        except Exception:
+            return None
+        return None
+    try:
+        resp = requests.get(
+            api._url(f"/streams/{ASP_INSTANCE_NAME}/processor/{processor_name}"),
+            auth=api.auth,
+            headers=api._headers(api_version),
+            timeout=(5, 10),
+        )
+        if resp.ok:
+            return resp.json().get("state", "")
+    except requests.RequestException:
+        return None
+    return None
+
+
+def _list_values_equal(existing_value, desired_value) -> bool:
+    if existing_value is None:
+        return True
+    if isinstance(existing_value, list):
+        return existing_value == desired_value
+    if isinstance(desired_value, list):
+        return [existing_value] == desired_value
+    return existing_value == desired_value
+
+
+def _connection_needs_update(existing_conn: dict, desired_conn: dict) -> bool:
+    """Return True when non-secret connection settings drifted.
+
+    Atlas does not return connection secrets, so normal deploy reruns should not
+    rotate connections just to refresh passwords. That avoids stopping ASP
+    processors on every deploy. Operators can still force rotation by deleting
+    a connection or changing non-secret fields such as bootstrap server, cluster
+    name, type, provider, or endpoint URL.
+    """
+    if existing_conn.get("type") and existing_conn.get("type") != desired_conn.get("type"):
+        return True
+
+    conn_type = desired_conn.get("type")
+    if conn_type == "Kafka":
+        if not _list_values_equal(
+            existing_conn.get("bootstrapServers"),
+            desired_conn.get("bootstrapServers"),
+        ):
+            return True
+        existing_security = existing_conn.get("security") or {}
+        desired_security = desired_conn.get("security") or {}
+        if existing_security.get("protocol") and (
+            existing_security.get("protocol") != desired_security.get("protocol")
+        ):
+            return True
+        return False
+
+    if conn_type == "Cluster":
+        if existing_conn.get("clusterName") and (
+            existing_conn.get("clusterName") != desired_conn.get("clusterName")
+        ):
+            return True
+        existing_role = existing_conn.get("dbRoleToExecute") or {}
+        desired_role = desired_conn.get("dbRoleToExecute") or {}
+        for key in ("role", "type"):
+            if existing_role.get(key) and existing_role.get(key) != desired_role.get(key):
+                return True
+        return False
+
+    if conn_type == "SchemaRegistry":
+        if existing_conn.get("provider") and existing_conn.get("provider") != desired_conn.get("provider"):
+            return True
+        if not _list_values_equal(
+            existing_conn.get("schemaRegistryUrls"),
+            desired_conn.get("schemaRegistryUrls"),
+        ):
+            return True
+        return False
+
+    # Unknown/new connection types: be conservative only when visible fields
+    # disagree. Missing fields are treated as non-drift because Atlas may omit
+    # secrets or provider-managed defaults.
+    for key, desired_value in desired_conn.items():
+        if key in {"authentication", "schemaRegistryAuthentication", "headers"}:
+            continue
+        existing_value = existing_conn.get(key)
+        if existing_value is not None and existing_value != desired_value:
+            return True
+    return False
+
+
 def ensure_connections(
     api: AtlasAPI,
     cluster_name: str,
     bootstrap_server: str,
     confluent_api_key: str,
     confluent_api_secret: str,
-    voyage_api_key: str,
     schema_registry_url: str = "",
     schema_registry_key: str = "",
     schema_registry_secret: str = "",
-    voyage_api_endpoint: str = VOYAGE_API_ENDPOINT_DEFAULT,
 ) -> None:
     """Register all connections in the ASP connection registry (idempotent).
 
-    Registers 5 base connections plus an optional Schema Registry connection
-    (6 total) when schema registry credentials are provided.  The Schema
+    Registers 4 base connections plus an optional Schema Registry connection
+    (5 total) when schema registry credentials are provided.  The Schema
     Registry connection is required for Pipelines 4 & 5 which consume
     Avro-serialized Kafka topics produced by Flink.
     """
@@ -404,7 +560,8 @@ def ensure_connections(
     # Get existing connections
     resp = api.get(f"/streams/{ASP_INSTANCE_NAME}/connections")
     resp.raise_for_status()
-    existing = {c["name"] for c in resp.json().get("results", [])}
+    existing_by_name = {c["name"]: c for c in resp.json().get("results", [])}
+    existing = set(existing_by_name)
 
     # Strip SASL_SSL:// prefix if present (Terraform outputs include it, ASP API rejects it)
     clean_bootstrap = bootstrap_server
@@ -432,15 +589,6 @@ def ensure_connections(
             "dbRoleToExecute": {
                 "role": "readWriteAnyDatabase",
                 "type": "BUILT_IN",
-            },
-        },
-        {
-            "name": "voyage_ai",
-            "type": "Https",
-            "url": voyage_api_endpoint,
-            "headers": {
-                "Authorization": f"Bearer {voyage_api_key}",
-                "Content-Type": "application/json",
             },
         },
         {
@@ -482,7 +630,12 @@ def ensure_connections(
     # If any connections need updating, stop active processors first.
     # Connections can't be deleted while processors that use them are STARTED.
     # Processors will be restarted by ensure_processors() which runs later.
-    connections_to_update = {c["name"] for c in connections if c["name"] in existing}
+    connections_to_update = {
+        c["name"]
+        for c in connections
+        if c["name"] in existing
+        and _connection_needs_update(existing_by_name.get(c["name"], {}), c)
+    }
     if connections_to_update:
         proc_api_ver = AtlasAPI.API_VERSION_PROCESSORS
         proc_resp = api.get(
@@ -514,19 +667,11 @@ def ensure_connections(
                     print(f"  Waiting for STOPPING processor '{pname}'...")
                 else:
                     print(f"  Stopping processor '{pname}' for connection update...")
-                    # Tolerate transient errors / lock conflicts; the
-                    # poll below is the source of truth for STOPPED.
-                    try:
-                        api.post(
-                            f"/streams/{ASP_INSTANCE_NAME}/processor/{pname}:stop",
-                            {},
-                            api_version=proc_api_ver,
-                        )
-                    except Exception as _exc:
-                        print(
-                            f"    [warn] :stop {pname} raised {type(_exc).__name__} "
-                            f"(will still poll for STOPPED)"
-                        )
+                    _request_processor_stop_for_connection_update(
+                        api,
+                        pname,
+                        proc_api_ver,
+                    )
                 to_wait.append(pname)
 
             # Poll ALL non-terminal processors to {STOPPED, FAILED}
@@ -539,18 +684,16 @@ def ensure_connections(
                 while pending and _time.monotonic() < poll_deadline:
                     _time.sleep(3)
                     for pname in list(pending):
-                        try:
-                            status_resp = api.get(
-                                f"/streams/{ASP_INSTANCE_NAME}/processor/{pname}",
-                                api_version=proc_api_ver,
-                            )
-                            if status_resp.ok:
-                                cur_state = status_resp.json().get("state", "")
-                                if cur_state in _TERMINAL:
-                                    pending.discard(pname)
-                                    print(f"  ✓ Stopped '{pname}'")
-                        except Exception:
-                            pass
+                        cur_state = _get_processor_state_for_connection_update(
+                            api,
+                            pname,
+                            proc_api_ver,
+                        )
+                        if cur_state in _TERMINAL:
+                            pending.discard(pname)
+                            print(f"  ✓ Stopped '{pname}'")
+                        elif cur_state:
+                            print(f"  [info] Processor '{pname}' still {cur_state}")
                 if pending:
                     raise RuntimeError(
                         f"Processor(s) {sorted(pending)} did not reach "
@@ -570,8 +713,12 @@ def ensure_connections(
     for conn in connections:
         name = conn["name"]
         if name in existing:
+            if name not in connections_to_update:
+                print(f"  ✓ Connection '{name}' already exists")
+                continue
             # Delete and recreate so credentials are always current
-            # (e.g. deploying to a different Confluent account)
+            # when non-secret connection settings changed (e.g. deploying to a
+            # different Confluent cluster or Atlas cluster).
             print(f"  Updating connection '{name}' (delete + recreate)...")
             del_resp = api.delete(f"/streams/{ASP_INSTANCE_NAME}/connections/{name}")
             if not del_resp.ok and del_resp.status_code != 404:
@@ -672,6 +819,7 @@ def ensure_connections(
 REQUIRED_KAFKA_TOPICS = [
     "event_documents",
     "completed_actions",
+    "anomalies_enriched",
     "zone_traffic_sink",
     "anomalies_sink",
 ]
@@ -780,150 +928,6 @@ def ensure_kafka_topics(
 
 
 # -- Pipeline Definitions -----------------------------------------------------
-
-
-def _pipeline_event_knowledge_base() -> list:
-    """Pipeline 1: events.calendar -> Voyage AI embed -> events.knowledge_base"""
-    return [
-        {
-            "$source": {
-                "connectionName": "atlas_cluster",
-                "db": "events",
-                "coll": "calendar",
-                "config": {
-                    "fullDocument": "updateLookup",
-                    "fullDocumentOnly": True,
-                },
-            }
-        },
-        {
-            "$validate": {
-                "validator": {
-                    "$jsonSchema": {
-                        "bsonType": "object",
-                        "required": [
-                            "event_name",
-                            "zone",
-                            "description",
-                            "event_time_start",
-                        ],
-                        "properties": {
-                            "event_name": {"bsonType": "string"},
-                            "zone": {"bsonType": "string"},
-                            "description": {"bsonType": "string"},
-                            "event_time_start": {"bsonType": "date"},
-                        },
-                    }
-                },
-                "validationAction": "dlq",
-            }
-        },
-        {
-            # document_id is computed in Python at seed
-            # time (see _compute_document_id) and stored on the calendar doc.
-            # ASP doesn't support $regexReplace, and even standard MongoDB
-            # aggregation has no substitution operator, so streaming-time
-            # slug generation is structurally not possible. The pipeline
-            # here just promotes `description` to `chunk` for the embedding.
-            "$addFields": {
-                "chunk": "$description",
-            }
-        },
-        {
-            "$https": {
-                "connectionName": "voyage_ai",
-                "method": "POST",
-                "payload": [
-                    {
-                        "$replaceRoot": {
-                            "newRoot": {
-                                "model": "voyage-4",
-                                "input": ["$description"],
-                                "input_type": "document",
-                            }
-                        }
-                    }
-                ],
-                "as": "voyage_response",
-                "onError": "dlq",
-            }
-        },
-        {
-            "$addFields": {
-                "embedding": {
-                    "$getField": {
-                        "field": "embedding",
-                        "input": {"$arrayElemAt": ["$voyage_response.data", 0]},
-                    }
-                }
-            }
-        },
-        {
-            # guard against malformed Voyage responses
-            # producing null embeddings. If `data` is missing or empty,
-            # the extraction above yields null, which would silently
-            # land as a null-embedding doc — vector search then misses
-            # it forever. DLQ malformed docs so the operator can see
-            # the rate of upstream failures.
-            "$validate": {
-                "validator": {
-                    "$jsonSchema": {
-                        "bsonType": "object",
-                        "required": ["embedding"],
-                        "properties": {
-                            "embedding": {"bsonType": "array", "minItems": 1},
-                        },
-                    }
-                },
-                "validationAction": "dlq",
-            }
-        },
-        {
-            # stamp embedding provenance so future model rotations
-            # (e.g. voyage-4 -> voyage-5, 1024 -> 2048 dim) can incrementally
-            # re-embed by querying {embedding_model: {$ne: "voyage-5"}}.
-            "$addFields": {
-                # $$NOW is REJECTED by ASP $addFields
-                # ("Builtin variable '$$NOW' is not available") — it sent every
-                # doc to the DLQ. Use the per-document stream timestamp.
-                "embedded_at": "$_stream_meta.source.ts",
-                "embedding_model": "voyage-4",
-                "embedding_dim": 1024,
-                "schema_version": 1,
-            }
-        },
-        {
-            "$project": {
-                "document_id": 1,
-                "chunk": 1,
-                "embedding": 1,
-                "event_name": 1,
-                "event_time_start": 1,
-                "event_time_end": 1,
-                "venue": 1,
-                "expected_attendance": 1,
-                "zone": 1,
-                "event_type": 1,
-                "impact_level": 1,
-                "embedded_at": 1,
-                "embedding_model": 1,
-                "embedding_dim": 1,
-                "schema_version": 1,
-            }
-        },
-        {
-            "$merge": {
-                "into": {
-                    "connectionName": "atlas_cluster",
-                    "db": "events",
-                    "coll": "knowledge_base",
-                },
-                "on": "document_id",
-                "whenMatched": "replace",
-                "whenNotMatched": "insert",
-            }
-        },
-    ]
 
 
 def _pipeline_event_publication() -> list:
@@ -2538,11 +2542,9 @@ def run_asp_setup(
             bootstrap_server=confluent_bootstrap_server,
             confluent_api_key=confluent_api_key,
             confluent_api_secret=confluent_api_secret,
-            voyage_api_key=voyage_api_key,
             schema_registry_url=schema_registry_url,
             schema_registry_key=schema_registry_key,
             schema_registry_secret=schema_registry_secret,
-            voyage_api_endpoint=voyage_api_endpoint,
         )
 
         # Step 2b: Kafka topics
@@ -2894,11 +2896,9 @@ def main() -> None:
         bootstrap_server=args.confluent_bootstrap_server,
         confluent_api_key=args.confluent_api_key,
         confluent_api_secret=args.confluent_api_secret,
-        voyage_api_key=args.voyage_api_key,
         schema_registry_url=args.schema_registry_url,
         schema_registry_key=args.schema_registry_key,
         schema_registry_secret=args.schema_registry_secret,
-        voyage_api_endpoint=args.voyage_api_endpoint,
     )
 
     # Step 2b: Kafka topics (required by $emit before processors start)

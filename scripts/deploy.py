@@ -477,12 +477,12 @@ def _banner() -> None:
     if HAS_RICH:
         _console.print(
             Panel.fit(
-                f"  Streaming Agents Quickstart  ·  Deploy Script  ·  v{VERSION}  ",
+                f"  Real-Time Agentic AI  ·  Deploy Script  ·  v{VERSION}  ",
                 border_style="bright_blue",
             )
         )
     else:
-        content = f"  Streaming Agents Quickstart  ·  Deploy Script  ·  v{VERSION}  "
+        content = f"  Real-Time Agentic AI  ·  Deploy Script  ·  v{VERSION}  "
         w = len(content)
         print("+" + "=" * w + "+")
         print(f"|{content}|")
@@ -597,6 +597,9 @@ def _preflight(env: dict) -> bool:
     access_key = env.get("TF_VAR_aws_bedrock_access_key")
     secret_key = env.get("TF_VAR_aws_bedrock_secret_key")
     if access_key and secret_key:
+        if access_key.startswith("ASIA") and not env.get("TF_VAR_aws_session_token"):
+            print()
+            print("  [warn] This looks like a temporary SSO key. Add the session token, or Bedrock calls will fail.")
         if not _check_bedrock_creds(env, access_key, secret_key):
             return False
 
@@ -665,7 +668,12 @@ def _check_bedrock_creds(env: dict, access_key: str, secret_key: str) -> bool:
     print("  Checking AWS Bedrock model access...")
 
     sonnet_ok, sonnet_err = test_bedrock_credentials(
-        access_key, secret_key, region, logger=_logger, max_retries=1
+        access_key,
+        secret_key,
+        region,
+        logger=_logger,
+        max_retries=1,
+        session_token=env.get("TF_VAR_aws_session_token"),
     )
 
     sonnet_label = f"Claude Sonnet 4.6 accessible ({region})"
@@ -809,6 +817,18 @@ def _text(prompt: str, default: str = None, secret: bool = False) -> str:
         print("  This field is required.")
 
 
+def _optional_text(prompt: str, default: str = None, secret: bool = False) -> str:
+    if _NON_INTERACTIVE:
+        return default or ""
+    if default is not None:
+        preview = _mask(default) if secret else _trunc(default)
+        disp = f"  {prompt} [previously: {preview}]: "
+    else:
+        disp = f"  {prompt}: "
+    value = input(disp).strip()
+    return value if value else (default or "")
+
+
 # ── Phase 3: Confluent API Keys ──────────────────────────────────────────────
 def prompt_confluent_keys(env: dict) -> None:
     _section("Confluent Cloud API Keys")
@@ -879,14 +899,17 @@ def prompt_cloud_creds(env: dict) -> None:
     label = "AWS Bedrock"
     _section(f"{label} Credentials")
     print()
-    print("  AWS access keys (or temporary STS credentials) for an account")
-    print("  that has Bedrock model access enabled. The deploy script cannot")
-    print("  generate these for you — they must come from your AWS account.")
+    print("  AWS access keys for an account with Bedrock model access enabled.")
+    print("  For AWS SSO, use AWS access portal -> your account -> Command")
+    print("  line or programmatic access, Option 1.")
     print()
-    print("  Get them from:")
-    print(
-        f"    {_smart_link('https://console.aws.amazon.com/iam/home#/security_credentials', 'AWS IAM → Security credentials')}"
-    )
+    print("  Copy AWS_ACCESS_KEY_ID to TF_VAR_aws_bedrock_access_key.")
+    print("  Copy AWS_SECRET_ACCESS_KEY to TF_VAR_aws_bedrock_secret_key.")
+    print("  Copy AWS_SESSION_TOKEN to TF_VAR_aws_session_token when present.")
+    print("  SSO credentials expire after about 12 hours. Refresh them and")
+    print("  rerun deploy because the Flink Bedrock connection keeps deployed values.")
+    print("  MCP deployment uses the AWS CLI, so set the same AWS exports in")
+    print("  your shell or set AWS_PROFILE to an SSO profile.")
     print(
         f"    {_smart_link('https://console.aws.amazon.com/bedrock/home#/modelaccess', 'AWS Bedrock → Model access')}  (enable Claude models)"
     )
@@ -916,29 +939,23 @@ def prompt_cloud_creds(env: dict) -> None:
         default=env.get("TF_VAR_aws_bedrock_secret_key"),
         secret=True,
     )
+    token = _optional_text(
+        "AWS Session Token (required for temporary ASIA keys, leave blank otherwise)",
+        default=env.get("TF_VAR_aws_session_token") if key.startswith("ASIA") else None,
+        secret=True,
+    )
     pairs = {
         "TF_VAR_aws_bedrock_access_key": key,
         "TF_VAR_aws_bedrock_secret_key": secret,
     }
-    # Temporary STS credentials (ASIA*) need an accompanying session token
     if key.startswith("ASIA"):
-        print()
-        print(
-            "  ASIA* access keys are temporary credentials and require a session token."
-        )
-        token = _text(
-            "AWS Session Token",
-            default=env.get("TF_VAR_aws_session_token"),
-            secret=True,
-        )
         pairs["TF_VAR_aws_session_token"] = token
+        if not token:
+            print()
+            print("  [warn] This looks like a temporary SSO key. Add the session token, or Bedrock calls will fail.")
     else:
-        # when switching from ASIA* to AKIA*, the old
-        # session token is no longer valid. Terraform would forward the
-        # stale value to AWS APIs producing opaque "ExpiredToken" failures.
-        # Clear it explicitly.
-        if env.get("TF_VAR_aws_session_token"):
-            pairs["TF_VAR_aws_session_token"] = ""
+        # Clear stale temporary tokens when switching from ASIA* to permanent keys.
+        pairs["TF_VAR_aws_session_token"] = ""
     _save_env_many(pairs)
 
 
@@ -1028,8 +1045,14 @@ def prompt_mongodb_atlas(env: dict) -> None:
     print("  disabled so 'uv run destroy' can clean up.")
     print()
     print("  You'll need:")
-    print("    - Atlas Admin API public + private keys (PAK)")
+    print("    - Atlas Project API public + private key pair")
     print("    - Existing Atlas project ID")
+    print("    - Project Owner permission on the API key")
+    print("    - Your current IP on the key's API Access List")
+    print()
+    print("  Create the key in Atlas: open your project -> Security ->")
+    print("  Project Identity & Access -> Applications -> API Keys ->")
+    print("  Create API Key. Change Project Read Only to Project Owner.")
     print()
     pub = _text("Atlas Public Key", default=env.get("ATLAS_PUBLIC_KEY"))
     priv = _text("Atlas Private Key", default=env.get("ATLAS_PRIVATE_KEY"), secret=True)
@@ -1067,10 +1090,12 @@ def prompt_atlas_admin_keys(env: dict) -> None:
     print()
     print("  This project requires Atlas Admin API keys to provision")
     print("  Atlas Stream Processing (ASP) resources.")
-    print()
-    print("  Create a programmatic API key in your Atlas project:")
-    print("  Atlas -> Project Settings -> Access Manager -> API Keys")
-    print("  Required role: Project Owner")
+    print("  Create a Project API key in Atlas: open your project ->")
+    print("  Security -> Project Identity & Access -> Applications ->")
+    print("  API Keys -> Create API Key.")
+    print("  Change Project Read Only to Project Owner, copy the private")
+    print("  key immediately, and add your current IP to the key's API")
+    print("  Access List.")
     print()
 
     saved_pub = env.get("ATLAS_PUBLIC_KEY")
@@ -2119,6 +2144,162 @@ def _create_flink_dml_statements(root: Path) -> bool:
         database=database,
     )
 
+    TERRAFORM_CATALOG_SCHEMAS = {
+        "ride_requests": [
+            "request_id",
+            "customer_email",
+            "pickup_zone",
+            "drop_off_zone",
+            "price",
+            "number_of_passengers",
+            "request_ts",
+        ],
+        "windowed_traffic": [
+            "window_start",
+            "window_end",
+            "window_time",
+            "pickup_zone",
+            "request_count",
+            "total_passengers",
+            "total_revenue",
+        ],
+        "anomalies_per_zone": [
+            "pickup_zone",
+            "window_time",
+            "request_count",
+            "total_passengers",
+            "total_revenue",
+            "expected_requests",
+            "upper_bound",
+            "lower_bound",
+            "is_surge",
+        ],
+        "zone_traffic_sink": [
+            "zone",
+            "window_start",
+            "window_end",
+            "request_count",
+            "total_passengers",
+            "total_revenue",
+        ],
+        "anomalies_sink": [
+            "pickup_zone",
+            "window_time",
+            "request_count",
+            "expected_requests",
+            "anomaly_reason",
+            "top_chunk_1",
+            "top_chunk_2",
+            "top_chunk_3",
+            "detected_at",
+        ],
+    }
+    CTAS_CATALOG_SCHEMAS = {
+        "anomalies_enriched": [
+            "pickup_zone",
+            "window_time",
+            "request_count",
+            "anomaly_reason",
+            "top_chunk_1",
+            "top_chunk_2",
+            "top_chunk_3",
+            "detected_at",
+        ],
+        "completed_actions": [
+            "pickup_zone",
+            "window_time",
+            "request_count",
+            "anomaly_reason",
+            "dispatch_summary",
+            "dispatch_json",
+            "api_response",
+        ],
+    }
+
+    def _validate_catalog_schemas(schemas: dict[str, list[str]], label: str) -> bool:
+        """Validate required catalog objects and column names before DML.
+
+        EXPLAIN validates object existence and column resolution without
+        starting a streaming query. This catches stale raw-byte phantoms and
+        propagation lag before INSERT statements fail less clearly.
+        """
+        print(f"\n  Validating Flink catalog objects ({label})...")
+        ok = True
+        for obj, columns in schemas.items():
+            stmt_name = f"validate-{obj.replace('_', '-')}-{int(time.time())}"
+            col_sql = ", ".join(f"`{c}`" for c in columns)
+            sql = (
+                "EXPLAIN PLAN FOR SELECT "
+                f"{col_sql} FROM `{catalog}`.`{database}`.`{obj}`"
+            )
+            try:
+                flink_client.submit(
+                    stmt_name,
+                    sql,
+                    expect_phase="COMPLETED",
+                    timeout=60,
+                )
+                print(f"  [ok] Catalog object '{obj}' has expected columns")
+            except Exception as exc:
+                ok = False
+                print(
+                    f"  [FAIL] Catalog object '{obj}' missing or wrong schema: {str(exc)[:240]}"
+                )
+            finally:
+                try:
+                    flink_client.delete_and_wait(stmt_name, timeout=30)
+                except Exception:
+                    pass
+        if not ok:
+            print(
+                "  [FAIL] Flink catalog validation failed. One or more required "
+                "objects are missing or still have a stale raw-byte/wrong schema. "
+                "Deploy stopped before DML. Inspect the failed object above, then "
+                "re-run deploy after catalog propagation."
+            )
+        return ok
+
+    def _wait_for_catalog_schemas(
+        schemas: dict[str, list[str]],
+        label: str,
+        timeout: int = 180,
+        interval: int = 10,
+    ) -> bool:
+        """Poll until Flink catalog objects are queryable with expected columns."""
+        deadline = time.time() + timeout
+        attempt = 0
+        while time.time() < deadline:
+            attempt += 1
+            if _validate_catalog_schemas(schemas, f"{label}, attempt {attempt}"):
+                return True
+            remaining = int(deadline - time.time())
+            if remaining > 0:
+                print(
+                    f"  [info] Waiting {interval}s for Flink catalog propagation "
+                    f"({label}, {remaining}s remaining)..."
+                )
+                time.sleep(interval)
+        print(f"  [FAIL] Timed out waiting for Flink catalog propagation ({label})")
+        return False
+
+    def _after_ddl_replace_phase(phase_index: int, phase: list[str]) -> bool:
+        phase_set = set(phase)
+        if "confluent_flink_statement.ride_requests_table" in phase_set:
+            return _wait_for_catalog_schemas(
+                {"ride_requests": TERRAFORM_CATALOG_SCHEMAS["ride_requests"]},
+                "ride_requests restore",
+            )
+        if "confluent_flink_statement.windowed_traffic_view" in phase_set:
+            return _wait_for_catalog_schemas(
+                {"windowed_traffic": TERRAFORM_CATALOG_SCHEMAS["windowed_traffic"]},
+                "windowed_traffic restore",
+            )
+        restore_schemas = {
+            name: TERRAFORM_CATALOG_SCHEMAS[name]
+            for name in ("anomalies_per_zone", "zone_traffic_sink", "anomalies_sink")
+        }
+        return _wait_for_catalog_schemas(restore_schemas, "typed output table restore")
+
     # ── Pre-create Kafka topics before any DDL/DML ──────────────────────
     kafka_rest_endpoint = outputs.get("confluent_kafka_cluster_rest_endpoint", {}).get(
         "value", ""
@@ -2168,6 +2349,7 @@ def _create_flink_dml_statements(root: Path) -> bool:
         try:
             from scripts.pipeline_reset import (
                 FLINK_CATALOG_TABLES as _PR_CATALOG_TABLES,
+                FLINK_CATALOG_VIEWS as _PR_CATALOG_VIEWS,
                 _run_terraform_ddl_replace as _pr_terraform_ddl_replace,
             )
 
@@ -2177,18 +2359,33 @@ def _create_flink_dml_statements(root: Path) -> bool:
             )
             for _tbl in _PR_CATALOG_TABLES:
                 try:
-                    flink_client.drop_table(_tbl, if_exists=True)
+                    if _tbl in _PR_CATALOG_VIEWS:
+                        # windowed_traffic should be a VIEW, but a stale raw-byte TABLE
+                        # with the same name can survive topic
+                        # recreation. Drop both shapes before terraform
+                        # recreates the typed view.
+                        flink_client.drop_view(_tbl, if_exists=True)
+                        time.sleep(1)
+                        flink_client.drop_table(_tbl, if_exists=True)
+                    else:
+                        flink_client.drop_table(_tbl, if_exists=True)
                 except Exception as e:
                     print(f"  [info] catalog drop for {_tbl} returned: {e}")
                 time.sleep(1)
-            if _pr_terraform_ddl_replace(root):
+            if _pr_terraform_ddl_replace(root, after_phase=_after_ddl_replace_phase):
                 print("  [ok] Terraform-typed tables restored via apply -replace")
+                if not _validate_catalog_schemas(
+                    TERRAFORM_CATALOG_SCHEMAS,
+                    "terraform-managed DDL",
+                ):
+                    return False
             else:
                 print(
-                    "  [warn] Could not restore typed tables via terraform "
-                    "-replace (agents state missing?) — DML may fail with "
-                    "column-not-found. Run 'uv run datagen' to recover."
+                    "  [FAIL] Could not restore typed tables via terraform "
+                    "-replace. Stopping before DML to avoid column-count or "
+                    "column-not-found failures."
                 )
+                return False
         except Exception as exc:
             print(f"  [warn] typed-table restore raised: {exc} (continuing)")
     else:
@@ -2426,6 +2623,12 @@ def _create_flink_dml_statements(root: Path) -> bool:
     if not ddl_ok:
         print("  [FAIL] DDL did not complete. Skipping DML creation.")
         print("         Fix DDL issues and re-run deploy, or create DML manually.")
+        return False
+
+    if not _validate_catalog_schemas(
+        {**TERRAFORM_CATALOG_SCHEMAS, **CTAS_CATALOG_SCHEMAS},
+        "pre-DML",
+    ):
         return False
 
     # Step 1c: Create the MCP tool + dispatch agent BEFORE the

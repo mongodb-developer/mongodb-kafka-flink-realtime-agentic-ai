@@ -15,7 +15,8 @@ SELECT
     anomaly_reason,
     top_chunk_1,
     top_chunk_2,
-    top_chunk_3
+    top_chunk_3,
+    CURRENT_TIMESTAMP AS detected_at
 FROM (
     SELECT
         rad_with_rag.pickup_zone,
