@@ -1714,6 +1714,9 @@ class TestDeployFlinkDmlCatalogRestore:
         )
         assert "drop_view" in src, "windowed_traffic must be dropped with DROP VIEW"
         assert "drop_table" in src, "tables must still be dropped with DROP TABLE"
+        assert "stale raw-byte TABLE" in src, (
+            "windowed_traffic restore must also handle stale raw-byte table phantoms"
+        )
 
     def test_TC_FIX_007c_validates_catalog_before_dml(self):
         """DDL restore must be validated before any DML is submitted."""

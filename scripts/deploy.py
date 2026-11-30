@@ -2360,7 +2360,13 @@ def _create_flink_dml_statements(root: Path) -> bool:
             for _tbl in _PR_CATALOG_TABLES:
                 try:
                     if _tbl in _PR_CATALOG_VIEWS:
+                        # windowed_traffic should be a VIEW, but a stale raw-byte TABLE
+                        # with the same name can survive topic
+                        # recreation. Drop both shapes before terraform
+                        # recreates the typed view.
                         flink_client.drop_view(_tbl, if_exists=True)
+                        time.sleep(1)
+                        flink_client.drop_table(_tbl, if_exists=True)
                     else:
                         flink_client.drop_table(_tbl, if_exists=True)
                 except Exception as e:

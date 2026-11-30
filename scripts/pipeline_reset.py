@@ -335,7 +335,13 @@ def _drop_flink_catalog_tables(flink: dict) -> None:
     for table in FLINK_CATALOG_TABLES:
         try:
             if table in FLINK_CATALOG_VIEWS:
+                # windowed_traffic is normally a VIEW, but Confluent Cloud can
+                # auto-register a raw-byte TABLE with the same name after topic
+                # recreation. Drop both shapes so CREATE VIEW IF NOT EXISTS
+                # cannot no-op against the stale table.
                 client.drop_view(table, if_exists=True)
+                time.sleep(1)
+                client.drop_table(table, if_exists=True)
             else:
                 client.drop_table(table, if_exists=True)
             logger.info(f"Dropped Flink catalog entry '{table}'")
