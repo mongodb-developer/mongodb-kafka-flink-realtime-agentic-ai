@@ -11,11 +11,13 @@ from __future__ import annotations
 import datetime as dt
 import importlib
 import json
+from pathlib import Path
 
 import pytest
 
 live = importlib.import_module("scripts.live_server")
 geo = importlib.import_module("scripts.common.geo")
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
 # --- fake Mongo just deep enough for build_bootstrap_payload ----------------
@@ -106,12 +108,21 @@ def _client(overrides=None):
 def test_bootstrap_without_client_ships_geometry_only():
     p = live.build_bootstrap_payload(None)
     assert p["connected"] is False
+    assert "map" in p
     assert p["geo"]["zones"] == geo.ZONE_COORDS
     assert p["geo"]["river_waypoints"] == geo.RIVER_WAYPOINTS
     assert p["geo"]["zone_river_index"] == geo.ZONE_RIVER_INDEX
     assert p["geo"]["trips"]["loop_ms"] == geo.TRIPS_LOOP_MS
     assert p["geo"]["window_minutes"] == geo.WINDOW_MINUTES
     assert p["vessels"] == {} and p["anomalies"] == [] and p["dispatches"] == []
+
+
+def test_bootstrap_includes_carto_map_config(monkeypatch):
+    monkeypatch.setenv("CARTO_API_KEY", "test key")
+    p = live.build_bootstrap_payload(None)
+    assert "basemaps.cartocdn.com/rastertiles/voyager" in p["map"]["carto_raster_url"]
+    assert "basemaps.cartocdn.com/gl/voyager-gl-style/style.json" in p["map"]["carto_style_url"]
+    assert "test%20key" in p["map"]["carto_raster_url"]
 
 
 def test_bootstrap_with_client_populates_all_sections():
@@ -196,6 +207,13 @@ def test_hud_modules_are_served(app_client, path):
     r = app_client.get(path)
     assert r.status_code == 200
     assert "export" in r.text or "import" in r.text
+
+
+def test_map_uses_carto_keyed_voyager_tiles():
+    text = (PROJECT_ROOT / "web" / "map.js").read_text()
+    assert "carto_raster_url" in text
+    assert "rastertiles/voyager" in text
+    assert "dark_all" not in text
 
 
 def test_boat_asset_is_served(app_client):

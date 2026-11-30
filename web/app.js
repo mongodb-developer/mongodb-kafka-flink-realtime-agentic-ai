@@ -568,7 +568,7 @@ async function boot() {
   let bs = null;
   try { bs = await fetch('/api/bootstrap').then(r => r.json()); } catch { /* offline boot */ }
   GEO = bs?.geo ?? null;
-  if (GEO) initMap(GEO, bs.vessels || {});
+  if (GEO) initMap(GEO, bs.vessels || {}, bs?.map || {});
   if (bs?.connected === false) $('#stale').textContent = 'atlas unreachable at boot, waiting for the stream';
 
   // Warm-start: recent history so the screen is alive before the first live event.

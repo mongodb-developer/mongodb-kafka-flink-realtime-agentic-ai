@@ -1,4 +1,4 @@
-// Live dispatch map — deck.gl over CARTO dark tiles, animated continuously
+// Live dispatch map — deck.gl over CARTO tiles, animated continuously
 // in the browser (no server reruns). Trip geometry is a 1:1 port of the
 // Python helpers in scripts/dashboard.py (_river_path_between,
 // _evenly_spaced_timestamps, _build_dispatch_trips + fallback) so the HUD
@@ -255,13 +255,15 @@ function tick(ts) {
 
 // ---- public API ----------------------------------------------------------------
 
-export function initMap(geoCfg, vesselHomes) {
+export function initMap(geoCfg, vesselHomes, mapCfg = {}) {
   cfg = geoCfg;
   vessels = vesselHomes || {};
   boatCountEl = document.getElementById('boatN');
+  const tileUrl = mapCfg.carto_raster_url
+    || 'https://basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png';
   baseLayer = new deck.TileLayer({
     id: 'basemap',
-    data: 'https://basemaps.cartocdn.com/rastertiles/dark_all/{z}/{x}/{y}@2x.png',
+    data: tileUrl,
     minZoom: 0, maxZoom: 19, tileSize: 256,
     renderSubLayers: p => new deck.BitmapLayer(p, {
       data: null, image: p.data,
