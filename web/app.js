@@ -14,11 +14,11 @@ let GEO = null;
 
 // ---- pipeline rail (the storytelling spine) ---------------------------------
 const STAGES = [
-  { key: 'requests', name: 'Ride requests', sys: 'Kafka · ride_requests', ico: 'stream', color: 'var(--kafka)' },
-  { key: 'window', name: 'Windowing', sys: 'Flink · tumbling window', ico: 'window', color: 'var(--flink)' },
-  { key: 'detect', name: 'Anomaly detect', sys: 'Flink SQL · baseline', ico: 'radar', color: 'var(--surge)' },
+  { key: 'requests', name: 'Sense', sys: 'Kafka · ride_requests', ico: 'stream', color: 'var(--kafka)' },
+  { key: 'window', name: 'Window', sys: 'Flink · 1-min tumble', ico: 'window', color: 'var(--flink)' },
+  { key: 'detect', name: 'Detect', sys: 'Flink SQL · anomaly', ico: 'radar', color: 'var(--surge)' },
   { key: 'context', name: 'Context', sys: 'Atlas Vector Search', ico: 'vector', color: 'var(--asp)' },
-  { key: 'agent', name: 'Agent decides', sys: 'Streaming agent · LLM', ico: 'agent', color: 'var(--amber)' },
+  { key: 'agent', name: 'Decide', sys: 'AI_RUN_AGENT · LLM', ico: 'agent', color: 'var(--amber)' },
   { key: 'dispatch', name: 'Dispatch', sys: 'Atlas · dispatch_log', ico: 'boat', color: 'var(--spring)' },
 ];
 const stageCounts = {};

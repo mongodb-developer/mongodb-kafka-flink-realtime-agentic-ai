@@ -225,6 +225,14 @@ def test_map_uses_carto_keyed_voyager_tiles():
     assert "dark_all" not in text
 
 
+def test_map_zone_labels_have_offsets():
+    text = (PROJECT_ROOT / "web" / "map.js").read_text()
+    assert "LABEL_CONFIG" in text
+    assert "zone-label" in text
+    assert "transform:rotate" in text
+    assert "Central Business District (CBD)" in text
+
+
 def test_boat_asset_is_served(app_client):
     r = app_client.get("/assets/boat-icon.png")
     assert r.status_code == 200

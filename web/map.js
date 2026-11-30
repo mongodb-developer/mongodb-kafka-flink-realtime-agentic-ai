@@ -152,7 +152,7 @@ function zoneMarkers() {
       name,
       active,
       color: active ? [0, 237, 100, 235] : [235, 242, 246, 150],
-      radius: active ? 90 : 55,
+      radius: active ? 75 : 44,
       tooltip: name,
     });
   }
@@ -178,6 +178,17 @@ function buildZoneLayers() {
 let labelWrap = null;
 let labelEls = [];
 
+const LABEL_CONFIG = {
+  Bywater: { text: 'Bywater', dx: -28, dy: -24 },
+  Marigny: { text: 'Marigny', dx: 30, dy: -34 },
+  'French Quarter': { text: 'French Quarter', dx: 44, dy: -20 },
+  'Central Business District (CBD)': { text: 'CBD', dx: -36, dy: 20 },
+  CBD: { text: 'CBD', dx: -36, dy: 20 },
+  'Warehouse District': { text: 'Warehouse', dx: 42, dy: 24 },
+  'Garden District': { text: 'Garden District', dx: -50, dy: 22 },
+  Uptown: { text: 'Uptown', dx: -42, dy: 22 },
+};
+
 function buildZoneLabelEls() {
   if (!labelWrap) {
     labelWrap = document.createElement('div');
@@ -188,18 +199,30 @@ function buildZoneLabelEls() {
   }
   labelWrap.innerHTML = '';
   labelEls = zoneMarkers().map(m => {
-    const el = document.createElement('span');
-    el.textContent = m.name;
-    // Marigny sits ~1km from Bywater — hoist its label above the dot so the
-    // two don't collide at the home zoom.
-    const dy = m.name === 'Marigny' ? 'translate(-50%,-26px)' : 'translate(-50%,9px)';
-    el.style.cssText =
-      `position:absolute;transform:${dy};white-space:nowrap;` +
-      'font-family:"Euclid Circular A",sans-serif;font-size:11px;letter-spacing:.02em;' +
-      'padding:1px 6px;border-radius:6px;background:rgba(5,11,16,.62);' +
+    const cfg = LABEL_CONFIG[m.name] || { text: m.name, dx: 0, dy: 28 };
+    const el = document.createElement('div');
+    el.className = 'zone-label';
+    const line = document.createElement('i');
+    const text = document.createElement('span');
+    text.textContent = cfg.text;
+    text.title = m.name;
+    el.appendChild(line);
+    el.appendChild(text);
+    const dist = Math.max(8, Math.sqrt(cfg.dx * cfg.dx + cfg.dy * cfg.dy) - 14);
+    const angle = Math.atan2(cfg.dy, cfg.dx) * 180 / Math.PI;
+    el.style.cssText = 'position:absolute;width:0;height:0;pointer-events:none;';
+    line.style.cssText =
+      `position:absolute;left:0;top:0;width:${dist}px;height:1px;` +
+      `transform:rotate(${angle}deg);transform-origin:0 0;` +
+      'background:linear-gradient(90deg,rgba(246,251,252,.28),rgba(246,251,252,0));';
+    text.style.cssText =
+      `position:absolute;left:${cfg.dx}px;top:${cfg.dy}px;transform:translate(-50%,-50%);white-space:nowrap;` +
+      'font-family:"Euclid Circular A",sans-serif;font-size:12px;font-weight:700;letter-spacing:.01em;' +
+      'padding:3px 8px;border-radius:999px;background:rgba(4,10,14,.8);' +
+      'box-shadow:0 7px 20px rgba(0,0,0,.42);backdrop-filter:blur(6px);' +
       (m.active
-        ? 'color:#00ED64;border:1px solid rgba(0,237,100,.4);'
-        : 'color:rgba(234,242,246,.82);border:1px solid rgba(140,170,195,.15);');
+        ? 'color:#00ED64;border:1px solid rgba(0,237,100,.68);'
+        : 'color:rgba(246,251,252,.92);border:1px solid rgba(196,220,232,.28);');
     el.dataset.lon = m.position[0];
     el.dataset.lat = m.position[1];
     labelWrap.appendChild(el);
