@@ -1685,8 +1685,8 @@ class TestDeployFlinkDmlCatalogRestore:
             del_pos < submit_pos
         ), "force-delete of stale DML must run BEFORE the submit loop"
 
-    def test_TC_FIX_007b_drops_output_catalog_tables(self):
-        """#7: the 4 output catalog tables (windowed_traffic,
+    def test_TC_FIX_007b_drops_output_catalog_objects(self):
+        """#7: the output catalog objects (windowed_traffic view,
         anomalies_per_zone, zone_traffic_sink, anomalies_sink) must be
         dropped before the terraform -replace so the replace installs
         clean typed definitions."""
@@ -1701,7 +1701,8 @@ class TestDeployFlinkDmlCatalogRestore:
             "deploy flink_dml must reuse pipeline_reset.FLINK_CATALOG_TABLES "
             "to drop the clobbered output tables (Issue #7)"
         )
-        # The drop loop must call drop_table on each, then run the replace.
+        # The drop loop must use DROP VIEW for windowed_traffic and DROP TABLE
+        # for tables, then run the replace.
         drop_pos = src.find("_PR_CATALOG_TABLES")
         replace_pos = src.find("_run_terraform_ddl_replace")
         assert (
@@ -1711,6 +1712,23 @@ class TestDeployFlinkDmlCatalogRestore:
             "must DROP the clobbered catalog tables BEFORE terraform "
             "-replace reinstalls the typed definitions"
         )
+        assert "drop_view" in src, "windowed_traffic must be dropped with DROP VIEW"
+        assert "drop_table" in src, "tables must still be dropped with DROP TABLE"
+
+    def test_TC_FIX_007c_validates_catalog_before_dml(self):
+        """DDL restore must be validated before any DML is submitted."""
+        import inspect
+
+        from scripts import deploy
+
+        src = inspect.getsource(deploy._create_flink_dml_statements)
+        validate_pos = src.find("_validate_catalog_schemas")
+        dml_pos = src.find("for stmt_name in early_dml")
+        assert validate_pos != -1, "deploy must validate catalog objects before DML"
+        assert dml_pos != -1, "deploy must submit DML statements"
+        assert validate_pos < dml_pos, "catalog validation must happen before DML submission"
+        for obj in ("windowed_traffic", "anomalies_sink", "anomalies_enriched"):
+            assert obj in src, f"catalog validation should include {obj}"
 
 
 class TestPipelineResetDropsCtasTables:

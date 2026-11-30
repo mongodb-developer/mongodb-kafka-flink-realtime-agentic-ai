@@ -94,6 +94,8 @@ FLINK_CATALOG_TABLES = [
     "anomalies_sink",
 ]
 
+FLINK_CATALOG_VIEWS = {"windowed_traffic"}
+
 # CTAS-managed output tables. These are created by
 # `CREATE TABLE IF NOT EXISTS ... ('changelog.mode'='append')` DDL
 # (anomalies-enriched-ctas / completed-actions-ctas). They are NOT in
@@ -317,10 +319,13 @@ def _drop_flink_catalog_tables(flink: dict) -> None:
     )
     for table in FLINK_CATALOG_TABLES:
         try:
-            client.drop_table(table, if_exists=True)
+            if table in FLINK_CATALOG_VIEWS:
+                client.drop_view(table, if_exists=True)
+            else:
+                client.drop_table(table, if_exists=True)
             logger.info(f"Dropped Flink catalog entry '{table}'")
         except Exception as e:
-            logger.debug(f"drop_table({table}) raised: {e}")
+            logger.debug(f"drop catalog entry {table} raised: {e}")
         time.sleep(1)
 
 

@@ -2144,6 +2144,120 @@ def _create_flink_dml_statements(root: Path) -> bool:
         database=database,
     )
 
+    TERRAFORM_CATALOG_SCHEMAS = {
+        "ride_requests": [
+            "request_id",
+            "customer_email",
+            "pickup_zone",
+            "drop_off_zone",
+            "price",
+            "number_of_passengers",
+            "request_ts",
+        ],
+        "windowed_traffic": [
+            "window_start",
+            "window_end",
+            "window_time",
+            "pickup_zone",
+            "request_count",
+            "total_passengers",
+            "total_revenue",
+        ],
+        "anomalies_per_zone": [
+            "pickup_zone",
+            "window_time",
+            "request_count",
+            "total_passengers",
+            "total_revenue",
+            "expected_requests",
+            "upper_bound",
+            "lower_bound",
+            "is_surge",
+        ],
+        "zone_traffic_sink": [
+            "zone",
+            "window_start",
+            "window_end",
+            "request_count",
+            "total_passengers",
+            "total_revenue",
+        ],
+        "anomalies_sink": [
+            "pickup_zone",
+            "window_time",
+            "request_count",
+            "expected_requests",
+            "anomaly_reason",
+            "top_chunk_1",
+            "top_chunk_2",
+            "top_chunk_3",
+            "detected_at",
+        ],
+    }
+    CTAS_CATALOG_SCHEMAS = {
+        "anomalies_enriched": [
+            "pickup_zone",
+            "window_time",
+            "request_count",
+            "anomaly_reason",
+            "top_chunk_1",
+            "top_chunk_2",
+            "top_chunk_3",
+            "detected_at",
+        ],
+        "completed_actions": [
+            "pickup_zone",
+            "window_time",
+            "request_count",
+            "anomaly_reason",
+            "dispatch_summary",
+            "dispatch_json",
+            "api_response",
+        ],
+    }
+
+    def _validate_catalog_schemas(schemas: dict[str, list[str]], label: str) -> bool:
+        """Validate required catalog objects and column names before DML.
+
+        EXPLAIN validates object existence and column resolution without
+        starting a streaming query. This catches stale raw-byte phantoms and
+        propagation lag before INSERT statements fail less clearly.
+        """
+        print(f"\n  Validating Flink catalog objects ({label})...")
+        ok = True
+        for obj, columns in schemas.items():
+            stmt_name = f"validate-{obj.replace('_', '-')}-{int(time.time())}"
+            col_sql = ", ".join(f"`{c}`" for c in columns)
+            sql = (
+                "EXPLAIN PLAN FOR SELECT "
+                f"{col_sql} FROM `{catalog}`.`{database}`.`{obj}`"
+            )
+            try:
+                flink_client.submit(
+                    stmt_name,
+                    sql,
+                    expect_phase="COMPLETED",
+                    timeout=60,
+                )
+                print(f"  [ok] Catalog object '{obj}' has expected columns")
+            except Exception as exc:
+                ok = False
+                print(
+                    f"  [FAIL] Catalog object '{obj}' missing or wrong schema: {str(exc)[:240]}"
+                )
+            finally:
+                try:
+                    flink_client.delete_and_wait(stmt_name, timeout=30)
+                except Exception:
+                    pass
+        if not ok:
+            print(
+                "  [FAIL] Flink catalog validation failed. Terraform-managed "
+                "DDL did not restore all required objects; re-run deploy after "
+                "catalog propagation or inspect the failed object above."
+            )
+        return ok
+
     # ── Pre-create Kafka topics before any DDL/DML ──────────────────────
     kafka_rest_endpoint = outputs.get("confluent_kafka_cluster_rest_endpoint", {}).get(
         "value", ""
@@ -2193,6 +2307,7 @@ def _create_flink_dml_statements(root: Path) -> bool:
         try:
             from scripts.pipeline_reset import (
                 FLINK_CATALOG_TABLES as _PR_CATALOG_TABLES,
+                FLINK_CATALOG_VIEWS as _PR_CATALOG_VIEWS,
                 _run_terraform_ddl_replace as _pr_terraform_ddl_replace,
             )
 
@@ -2202,12 +2317,20 @@ def _create_flink_dml_statements(root: Path) -> bool:
             )
             for _tbl in _PR_CATALOG_TABLES:
                 try:
-                    flink_client.drop_table(_tbl, if_exists=True)
+                    if _tbl in _PR_CATALOG_VIEWS:
+                        flink_client.drop_view(_tbl, if_exists=True)
+                    else:
+                        flink_client.drop_table(_tbl, if_exists=True)
                 except Exception as e:
                     print(f"  [info] catalog drop for {_tbl} returned: {e}")
                 time.sleep(1)
             if _pr_terraform_ddl_replace(root):
                 print("  [ok] Terraform-typed tables restored via apply -replace")
+                if not _validate_catalog_schemas(
+                    TERRAFORM_CATALOG_SCHEMAS,
+                    "terraform-managed DDL",
+                ):
+                    return False
             else:
                 print(
                     "  [warn] Could not restore typed tables via terraform "
@@ -2451,6 +2574,12 @@ def _create_flink_dml_statements(root: Path) -> bool:
     if not ddl_ok:
         print("  [FAIL] DDL did not complete. Skipping DML creation.")
         print("         Fix DDL issues and re-run deploy, or create DML manually.")
+        return False
+
+    if not _validate_catalog_schemas(
+        {**TERRAFORM_CATALOG_SCHEMAS, **CTAS_CATALOG_SCHEMAS},
+        "pre-DML",
+    ):
         return False
 
     # Step 1c: Create the MCP tool + dispatch agent BEFORE the
