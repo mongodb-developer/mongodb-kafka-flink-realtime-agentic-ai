@@ -493,12 +493,11 @@ resource "confluent_flink_statement" "windowed_traffic_view" {
         SUM(number_of_passengers) AS total_passengers,
         SUM(CAST(price AS DECIMAL(10, 2))) AS total_revenue
     FROM TABLE(
-        -- Fully-qualified table ref. The TUMBLE arg was previously
-        -- unqualified (`TABLE ride_requests`) which relied on the surrounding
-        -- session catalog/database. Brittle if anything ever changes the
-        -- session defaults.
+        -- Confluent Flink validates TABLE() inside TUMBLE against the
+        -- statement's current catalog/database. Fully-qualified identifiers
+        -- here can fail validation even when the table exists.
         TUMBLE(
-            TABLE `${data.terraform_remote_state.core.outputs.confluent_environment_display_name}`.`${data.terraform_remote_state.core.outputs.confluent_kafka_cluster_display_name}`.`ride_requests`,
+            TABLE `ride_requests`,
             DESCRIPTOR(request_ts),
             INTERVAL '1' MINUTE
         )
@@ -636,4 +635,3 @@ resource "confluent_flink_statement" "voyage_query_embedding_model" {
     confluent_flink_statement.voyage_connection
   ]
 }
-

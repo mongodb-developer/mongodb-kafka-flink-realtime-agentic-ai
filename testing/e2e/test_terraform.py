@@ -261,6 +261,8 @@ class TestFlinkResources:
         )
         assert block, "Resource windowed_traffic_view not found"
         assert "TUMBLE" in block
+        assert "TABLE `ride_requests`" in block
+        assert "TABLE `${data.terraform_remote_state.core.outputs.confluent_environment_display_name}`.`${data.terraform_remote_state.core.outputs.confluent_kafka_cluster_display_name}`.`ride_requests`" not in block
         assert "INTERVAL '1' MINUTE" in block
         assert "INTERVAL '5' MINUTE" not in block
 
