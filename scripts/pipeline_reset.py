@@ -376,7 +376,7 @@ def _drop_ctas_catalog_tables(flink: dict) -> None:
         time.sleep(1)
 
 
-def _run_terraform_ddl_replace(root: Path) -> bool:
+def _run_terraform_ddl_replace(root: Path, after_phase=None) -> bool:
     """Force-recreate Terraform-managed Flink DDL statements.
 
     Uses dependency-safe `terraform apply -replace=...` phases to destroy and
@@ -388,7 +388,7 @@ def _run_terraform_ddl_replace(root: Path) -> bool:
         logger.warning("No agents terraform module — skipping DDL recreation")
         return False
 
-    for phase in TERRAFORM_DDL_REPLACE_PHASES:
+    for phase_index, phase in enumerate(TERRAFORM_DDL_REPLACE_PHASES):
         cmd = ["terraform", "apply", "-auto-approve"]
         for resource in phase:
             cmd.extend(["-replace", resource])
@@ -407,8 +407,20 @@ def _run_terraform_ddl_replace(root: Path) -> bool:
         except Exception as e:
             logger.warning(f"Terraform apply failed: {e}")
             return False
-        # Let Confluent's catalog catch up before dependent DDL in the next phase.
-        time.sleep(10)
+        if after_phase is not None:
+            try:
+                if not after_phase(phase_index, phase):
+                    logger.warning(
+                        "Terraform DDL replace phase validation failed: %s",
+                        ", ".join(phase),
+                    )
+                    return False
+            except Exception as e:
+                logger.warning(f"Terraform DDL replace phase validation raised: {e}")
+                return False
+        else:
+            # Let Confluent's catalog catch up before dependent DDL in the next phase.
+            time.sleep(10)
     logger.info("Terraform DDL statements recreated successfully")
     return True
 

@@ -1890,6 +1890,8 @@ class TestPipelineResetReturnsFailure:
         assert (
             "TERRAFORM_DDL_REPLACE_PHASES" in source
         ), "pipeline_reset should define ordered DDL replace phases"
+        sig = inspect.signature(pipeline_reset._run_terraform_ddl_replace)
+        assert "after_phase" in sig.parameters
         # Verify terraform apply -replace is used
         func_source = inspect.getsource(pipeline_reset._run_terraform_ddl_replace)
         assert (
@@ -1922,6 +1924,9 @@ class TestPipelineResetReturnsFailure:
         assert return_false_pos != -1, "deploy must return False on typed restore failure"
         assert dml_pos != -1, "deploy must have DML submit loop"
         assert return_false_pos < dml_pos, "restore failure must abort before DML submission"
+        assert "after_phase=_after_ddl_replace_phase" in src
+        assert "ride_requests restore" in src
+        assert "windowed_traffic restore" in src
 
 
 class TestPipelineResetDockerCheck:

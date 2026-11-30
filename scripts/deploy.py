@@ -2259,6 +2259,47 @@ def _create_flink_dml_statements(root: Path) -> bool:
             )
         return ok
 
+    def _wait_for_catalog_schemas(
+        schemas: dict[str, list[str]],
+        label: str,
+        timeout: int = 180,
+        interval: int = 10,
+    ) -> bool:
+        """Poll until Flink catalog objects are queryable with expected columns."""
+        deadline = time.time() + timeout
+        attempt = 0
+        while time.time() < deadline:
+            attempt += 1
+            if _validate_catalog_schemas(schemas, f"{label}, attempt {attempt}"):
+                return True
+            remaining = int(deadline - time.time())
+            if remaining > 0:
+                print(
+                    f"  [info] Waiting {interval}s for Flink catalog propagation "
+                    f"({label}, {remaining}s remaining)..."
+                )
+                time.sleep(interval)
+        print(f"  [FAIL] Timed out waiting for Flink catalog propagation ({label})")
+        return False
+
+    def _after_ddl_replace_phase(phase_index: int, phase: list[str]) -> bool:
+        phase_set = set(phase)
+        if "confluent_flink_statement.ride_requests_table" in phase_set:
+            return _wait_for_catalog_schemas(
+                {"ride_requests": TERRAFORM_CATALOG_SCHEMAS["ride_requests"]},
+                "ride_requests restore",
+            )
+        if "confluent_flink_statement.windowed_traffic_view" in phase_set:
+            return _wait_for_catalog_schemas(
+                {"windowed_traffic": TERRAFORM_CATALOG_SCHEMAS["windowed_traffic"]},
+                "windowed_traffic restore",
+            )
+        restore_schemas = {
+            name: TERRAFORM_CATALOG_SCHEMAS[name]
+            for name in ("anomalies_per_zone", "zone_traffic_sink", "anomalies_sink")
+        }
+        return _wait_for_catalog_schemas(restore_schemas, "typed output table restore")
+
     # ── Pre-create Kafka topics before any DDL/DML ──────────────────────
     kafka_rest_endpoint = outputs.get("confluent_kafka_cluster_rest_endpoint", {}).get(
         "value", ""
@@ -2325,7 +2366,7 @@ def _create_flink_dml_statements(root: Path) -> bool:
                 except Exception as e:
                     print(f"  [info] catalog drop for {_tbl} returned: {e}")
                 time.sleep(1)
-            if _pr_terraform_ddl_replace(root):
+            if _pr_terraform_ddl_replace(root, after_phase=_after_ddl_replace_phase):
                 print("  [ok] Terraform-typed tables restored via apply -replace")
                 if not _validate_catalog_schemas(
                     TERRAFORM_CATALOG_SCHEMAS,
