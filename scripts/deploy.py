@@ -2625,9 +2625,11 @@ def _create_flink_dml_statements(root: Path) -> bool:
         print("         Fix DDL issues and re-run deploy, or create DML manually.")
         return False
 
-    if not _validate_catalog_schemas(
+    if not _wait_for_catalog_schemas(
         {**TERRAFORM_CATALOG_SCHEMAS, **CTAS_CATALOG_SCHEMAS},
         "pre-DML",
+        timeout=180,
+        interval=10,
     ):
         return False
 
