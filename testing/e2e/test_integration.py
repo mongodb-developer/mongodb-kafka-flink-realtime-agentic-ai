@@ -1949,6 +1949,17 @@ class TestPipelineResetReturnsFailure:
         assert 'phase != "RUNNING"' in verdict_src
         assert "essential_created" not in verdict_src
 
+    def test_mcp_token_drift_skips_dispatch_until_terraform_refresh(self):
+        """flink_dml alone must not submit dispatch with stale MCP connection secrets."""
+        import inspect
+
+        from scripts import deploy
+
+        src = inspect.getsource(deploy._create_flink_dml_statements)
+        assert "DEPLOY_LAST_TF_VAR_mcp_auth_token" in src
+        assert "mcp_connection_drift" in src
+        assert "uv run deploy --from-phase terraform" in src
+
 
 class TestPipelineResetDockerCheck:
     """Tests for REQ-BUG-004b: ShadowTraffic container management."""

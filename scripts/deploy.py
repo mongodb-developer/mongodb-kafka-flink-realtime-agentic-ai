@@ -2823,6 +2823,13 @@ def _create_flink_dml_statements(root: Path) -> bool:
     if late_dml:
         mcp_url = os.environ.get("TF_VAR_mcp_server_url", "")
         mcp_token = os.environ.get("TF_VAR_mcp_auth_token", "")
+        mcp_connection_drift = False
+        last_mcp_url = os.environ.get("DEPLOY_LAST_TF_VAR_mcp_server_url", "")
+        last_mcp_token = os.environ.get("DEPLOY_LAST_TF_VAR_mcp_auth_token", "")
+        if (last_mcp_url and mcp_url and last_mcp_url != mcp_url) or (
+            last_mcp_token and mcp_token and last_mcp_token != mcp_token
+        ):
+            mcp_connection_drift = True
         mcp_ready = False
         if mcp_url and mcp_token:
             print(f"\n  Probing MCP server before submitting {MCP_DEPENDENT}...")
@@ -2847,7 +2854,14 @@ def _create_flink_dml_statements(root: Path) -> bool:
         # also gate on agent_bootstrap_ok. dispatch-insert
         # references boat_dispatch_agent — submitting it when the agent
         # CREATE failed guarantees a FAILED Flink statement.
-        if mcp_ready and agent_bootstrap_ok:
+        if mcp_connection_drift:
+            print(
+                f"  [SKIP] {MCP_DEPENDENT} not submitted — MCP credentials changed "
+                "but the Flink MCP connection has not been refreshed."
+            )
+            print("         Run `uv run deploy --from-phase terraform` to update")
+            print("         mongodb-mcp-connection, then rerun deploy if needed.")
+        elif mcp_ready and agent_bootstrap_ok:
             for stmt_name in late_dml:
                 if _submit_statement(stmt_name, is_ddl=False):
                     dml_created.append(stmt_name)
