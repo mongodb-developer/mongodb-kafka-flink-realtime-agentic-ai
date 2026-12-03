@@ -63,6 +63,7 @@ ensure_image() {
 
 ensure_service() {
   local state exists
+  rm -f /tmp/mcp-lightsail-err
   if state="$(aws lightsail get-container-services --service-name "$SERVICE_NAME" --region "$REGION" --query 'containerServices[0].state' --output text 2>/tmp/mcp-lightsail-err)"; then
     if [[ "$state" != "None" && -n "$state" ]]; then
       exists=1
@@ -78,12 +79,21 @@ ensure_service() {
   fi
 
   if [[ "$exists" == "0" ]]; then
-    aws lightsail create-container-service \
+    if aws lightsail create-container-service \
       --service-name "$SERVICE_NAME" \
       --power small \
       --scale 1 \
       --region "$REGION" \
-      --tags key=project,value="$PROJECT_TAG" >/dev/null
+      --tags key=project,value="$PROJECT_TAG" >/dev/null 2>/tmp/mcp-lightsail-create-err; then
+      printf 'Created Lightsail service %s\n' "$SERVICE_NAME"
+    elif grep -Eqi 'already exists|ServiceAlreadyExists|ResourceAlreadyExists' /tmp/mcp-lightsail-create-err; then
+      printf 'Reusing existing Lightsail service %s\n' "$SERVICE_NAME"
+    else
+      cat /tmp/mcp-lightsail-create-err >&2
+      exit 1
+    fi
+  else
+    printf 'Reusing existing Lightsail service %s (state=%s)\n' "$SERVICE_NAME" "$state"
   fi
 
   for _ in {1..20}; do
