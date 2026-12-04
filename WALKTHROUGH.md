@@ -278,6 +278,17 @@ View the agent's dispatch actions:
 SELECT * FROM completed_actions;
 ```
 
+If `dispatch-insert` is missing, FAILED, or skipped, check MCP before replaying data:
+
+```bash
+uv run health
+./scripts/mcp_lightsail.sh deploy   # only if you use the Lightsail MCP fallback
+uv run deploy --from-phase terraform
+uv run deploy --from-phase flink_dml
+```
+
+The dispatch statement calls `AI_RUN_AGENT`, which authenticates to MongoDB MCP through Flink's `mongodb-mcp-connection`. If AWS SSO credentials expire or the MCP URL/token changes in `.env`, Flink still has the old deployed values until the Terraform phase refreshes the connections.
+
 ### 8. Verify dispatch log in Atlas
 
 After the agent dispatches boats, the `dispatch_log_ingestion` ASP processor automatically captures the results in Atlas. It reads from the `completed_actions` Kafka topic using the Confluent Schema Registry for Avro deserialization.
@@ -303,7 +314,22 @@ db.zone_anomalies.find().sort({ window_time: -1 }).limit(5)
 
 Each document lands with an `anomaly_reason` synthesized from the detection numbers (surge magnitude vs expected baseline). Shortly afterwards, once the best-effort RAG path (Step 5) completes, the `anomalies_enriched_ingestion` processor merges the LLM-generated explanation and the `top_chunk_*` vector-search evidence onto the same document, and Mission Control updates the anomaly card in place.
 
-### 10. Watch it live in Mission Control
+### 10. Pre-Demo Health Check
+
+Before going live, verify credentials, MCP, Flink statements, ASP processors, and Atlas writes are all aligned:
+
+```bash
+aws sts get-caller-identity
+./scripts/mcp_lightsail.sh deploy   # only if you use the Lightsail MCP fallback
+uv run deploy --from-phase terraform
+uv run health
+```
+
+Healthy output should include `dispatch-insert RUNNING`, all ASP processors `STARTED`, the MCP check `initialize returned 200`, and Kafka topics including `completed_actions`. After `uv run surge`, `fleet.dispatch_log` should become non-empty. If any AWS SSO or MCP token value changed, rerun the Terraform phase before `flink_dml`; Flink connections keep deployed credential values and do not automatically pick up new `.env` values.
+
+Use `uv run datagen` only when you intentionally want to reset pipeline output collections and replay seed data. For demo-time dispatcher issues, first refresh MCP/credentials and recreate DML with the commands above.
+
+### 11. Watch it live in Mission Control
 
 `uv run deploy` launches **Mission Control**, the real-time HUD, at http://localhost:8502 (served by `uv run live`, the SSE sidecar in `scripts/live_server.py`). The page is a pure projection of MongoDB Atlas change streams: nothing on screen is staged client-side; every pulse, banner, and boat is driven by a document landing in Atlas.
 
@@ -338,6 +364,8 @@ This publishes a concentrated, window-aligned batch of ride requests. Within abo
 <summary>Click to expand</summary>
 
 - **No anomalies detected?** Check that data generation is running (`uv run datagen`). The model needs at least 15 one-minute windows of history per zone (~15 minutes of data); the pre-generated batch published during deploy provides that history, so the first anomaly should appear within 1-2 minutes of the detection statement running.
+
+- **Surge detected but no dispatch?** Run `uv run health` and confirm `dispatch-insert RUNNING`, MCP `initialize returned 200`, `completed_actions` exists, and `dispatch_log_ingestion` is `STARTED`. If MCP is unhealthy or you recently changed AWS/MCP credentials, run `./scripts/mcp_lightsail.sh deploy` if using Lightsail, then `uv run deploy --from-phase terraform`, `uv run deploy --from-phase flink_dml`, `uv run nudge --minutes 60 --heal`, and `uv run surge`.
 
 - **Empty `events.knowledge_base`?** The knowledge base is seeded in Python at deploy time (not by an ASP processor):
   1. Verify `TF_VAR_voyage_api_key` in `.env` is set and valid

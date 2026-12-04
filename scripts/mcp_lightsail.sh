@@ -120,8 +120,8 @@ deploy_container() {
   mkdir -p "$CACHE_DIR"
   chmod 700 "$CACHE_DIR"
   local containers_file public_file
-  containers_file="$(mktemp "${CACHE_DIR}/lightsail-containers-XXXXXX.json")"
-  public_file="$(mktemp "${CACHE_DIR}/lightsail-public-XXXXXX.json")"
+  containers_file="$(mktemp "${CACHE_DIR}/lightsail-containers-json-XXXXXX")"
+  public_file="$(mktemp "${CACHE_DIR}/lightsail-public-json-XXXXXX")"
   chmod 600 "$containers_file" "$public_file"
   trap 'rm -f "$containers_file" "$public_file"' RETURN
 
@@ -182,17 +182,19 @@ PY
   trap - RETURN
 
   for _ in {1..30}; do
-    local state
-    state="$(aws lightsail get-container-services --service-name "$SERVICE_NAME" --region "$REGION" --query 'containerServices[0].currentDeployment.state' --output text)"
-    [[ "$state" == "ACTIVE" ]] && return 0
-    if [[ "$state" == "FAILED" ]]; then
+    local state deploy_state
+    state="$(aws lightsail get-container-services --service-name "$SERVICE_NAME" --region "$REGION" --query 'containerServices[0].state' --output text)"
+    deploy_state="$(aws lightsail get-container-services --service-name "$SERVICE_NAME" --region "$REGION" --query 'containerServices[0].currentDeployment.state' --output text)"
+    printf 'Lightsail service state=%s deployment=%s\n' "$state" "$deploy_state"
+    [[ "$state" == "RUNNING" && "$deploy_state" == "ACTIVE" ]] && return 0
+    if [[ "$deploy_state" == "FAILED" ]]; then
       aws lightsail get-container-log --service-name "$SERVICE_NAME" --container-name mcp --region "$REGION" --query 'logEvents[-50:].message' --output text \
         | sed -E 's#mongodb(\+srv)?://[^[:space:]]+#mongodb://<redacted>#g; s/Bearer [A-Za-z0-9._~+\/-=]+/Bearer <redacted>/g' >&2
       exit 1
     fi
     sleep 30
   done
-  printf 'Timed out waiting for Lightsail deployment ACTIVE\n' >&2
+  printf 'Timed out waiting for Lightsail deployment RUNNING/ACTIVE\n' >&2
   exit 1
 }
 
@@ -241,7 +243,7 @@ url = subprocess.check_output(['aws','lightsail','get-container-services','--ser
 token = (Path.home() / '.cache' / 'streaming-agents' / 'lightsail-mcp-token').read_text().strip()
 body = json.dumps({'jsonrpc':'2.0','method':'initialize','params':{'protocolVersion':'2024-11-05','capabilities':{},'clientInfo':{'name':'lightsail-check','version':'1.0'}},'id':1}).encode()
 endpoint = f'{url}/mcp'
-for _ in range(40):
+for attempt in range(40):
     req = urllib.request.Request(endpoint, data=body, method='POST', headers={'Content-Type':'application/json','Accept':'application/json, text/event-stream','Authorization':f'Bearer {token}'})
     try:
         with urllib.request.urlopen(req, timeout=10) as resp:
@@ -249,6 +251,8 @@ for _ in range(40):
                 break
     except Exception:
         pass
+    if attempt % 4 == 3:
+        print(f'MCP initialize still pending after {(attempt + 1) * 15}s')
     time.sleep(15)
 else:
     raise SystemExit('MCP initialize did not pass')

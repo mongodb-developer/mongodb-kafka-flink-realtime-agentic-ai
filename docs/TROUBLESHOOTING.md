@@ -19,7 +19,7 @@
 1. **dispatch-insert statement not running.** Check Flink statement status:
    - Navigate to Confluent Cloud > Flink > SQL workspace
    - Run: `SHOW STATEMENTS` or check the Flink UI
-   - If missing or FAILED, run `uv run datagen` (its `restart_flink_dml` step recreates the DDL + DML statements), then trigger a fresh surge with `uv run surge`
+   - If missing or FAILED, first run `uv run deploy --from-phase flink_dml`, then trigger a fresh surge with `uv run surge`
 
 2. **ASP dispatch_log_ingestion processor failed.** Check ASP processor status in Atlas UI under Stream Processing. If FAILED, restart it.
 
@@ -29,9 +29,22 @@
    ```bash
    curl -s https://<your-mcp-url>/mcp -H "Authorization: Bearer <token>"
    ```
-   A 405 response is normal (MCP requires POST). A timeout or DNS error indicates the server is down.
+   A 405 response is normal (MCP requires POST). A 401/403 usually means the MCP token in Flink is stale. A timeout or DNS error indicates the server is down.
 
 5. **Timing issue.** If the dispatch statement was created AFTER anomalies were produced, it starts from the latest Kafka offset and won't see historical anomalies. Publish more data: `uv run publish_data --data-file assets/data/ride_requests.jsonl --force`
+
+**Non-destructive recovery path:**
+
+```bash
+uv run health
+./scripts/mcp_lightsail.sh deploy   # only if using the Lightsail MCP fallback
+uv run deploy --from-phase terraform
+uv run deploy --from-phase flink_dml
+uv run nudge --minutes 60 --heal
+uv run surge
+```
+
+Use `uv run datagen` only when you intentionally want a full reset/replay. It clears pipeline output collections and recreates the streaming path, which is useful for workshops but heavier than refreshing credentials and DML.
 
 ### anomalies-enriched-insert FAILED with "/ by zero"
 
@@ -177,6 +190,24 @@ uv run deploy   # Resumes from DEPLOY_PHASE=flink_dml; _submit_statement deletes
 ```
 
 Or run `uv run datagen` (restarts the DML statements), then `uv run surge` to trigger a fresh dispatch.
+
+### `dispatch-insert` is missing or MCP returns 401/403 after a token change
+
+**Symptom:** `uv run health` shows MCP unhealthy, `dispatch-insert` missing/FAILED/skipped, `completed_actions` has no new records, or `fleet.dispatch_log` remains empty after a surge.
+
+**Cause:** The MCP URL or bearer token changed in `.env` or Lightsail, but Flink's deployed `mongodb-mcp-connection` still contains the old value. The stale credential propagates through connection -> model -> tool -> agent -> `dispatch-insert`.
+
+**Fix:** Refresh the MCP endpoint if needed, then recreate the Terraform-managed Flink connection/model/tool/agent and DML statements:
+
+```bash
+./scripts/mcp_lightsail.sh deploy   # only if using the Lightsail MCP fallback
+uv run deploy --from-phase terraform
+uv run deploy --from-phase flink_dml
+uv run health
+uv run surge
+```
+
+Healthy output should show `dispatch-insert RUNNING`, MCP `initialize returned 200`, and records in `completed_actions` after the next surge.
 
 ### `anomalies-enriched-insert` fails with `SourceInvalidValue (1200)` after deploy
 

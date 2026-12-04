@@ -3751,6 +3751,30 @@ def run_deployment(env: dict, args=None) -> None:
                     for k in _CONNECTION_DRIFT_TRIGGERS
                 }
                 drifted = _detect_connection_drift(last_creds, current_creds)
+                if "mongodb-mcp-connection" in drifted and not mcp_url_changed:
+                    print(
+                        "\n  [info] MCP credentials changed — dropping stale Flink catalog objects..."
+                    )
+                    if not _drop_stale_mcp_catalog_objects(root):
+                        cli_output.error(
+                            "MCP catalog cascade aborted — refusing to apply "
+                            "terraform on top of a partially-dropped catalog. "
+                            "Fix the FAILED DROP in the Confluent Console (or "
+                            "wait for the reference to clear), then re-run "
+                            "`uv run deploy`."
+                        )
+                        try:
+                            _save_env_many(
+                                {
+                                    "DEPLOY_LAST_FAILED_PHASE": "terraform",
+                                    "DEPLOY_LAST_FAILURE": (
+                                        "MCP catalog cascade aborted after credential drift"
+                                    ),
+                                }
+                            )
+                        except ValueError:
+                            pass
+                        sys.exit(1)
                 for sym_name in drifted:
                     tf_addr = _CONNECTION_TF_RESOURCES.get(sym_name)
                     if tf_addr and tf_addr not in replace_resources:

@@ -1960,6 +1960,17 @@ class TestPipelineResetReturnsFailure:
         assert "mcp_connection_drift" in src
         assert "uv run deploy --from-phase terraform" in src
 
+    def test_mcp_token_drift_drops_catalog_chain_before_agents_apply(self):
+        """MCP token drift must DROP CONNECTION chain before CREATE IF NOT EXISTS."""
+        import inspect
+
+        from scripts import deploy
+
+        src = inspect.getsource(deploy.run_deployment)
+        assert '"mongodb-mcp-connection" in drifted' in src
+        assert "MCP credentials changed" in src
+        assert "_drop_stale_mcp_catalog_objects(root)" in src
+
 
 class TestPipelineResetDockerCheck:
     """Tests for REQ-BUG-004b: ShadowTraffic container management."""

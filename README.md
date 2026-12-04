@@ -121,9 +121,27 @@ uv run surge     # trigger a demand surge and watch Mission Control react end to
 
 A healthy deployment shows `Overall: HEALTHY` from `uv run health`. Within a few minutes of `uv run surge`, Mission Control should show the full loop: `SURGE DETECTED`, agent reasoning with Vector Search evidence, `AGENT DISPATCHING`, and boats moving on the map. If anything reports unhealthy, see [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
 
+### Demo Readiness Checklist
+
+Run this before a live demo or after changing AWS, Bedrock, or MCP settings:
+
+```bash
+aws sts get-caller-identity
+./scripts/mcp_lightsail.sh deploy   # only if you use the Lightsail MCP fallback
+uv run deploy --from-phase terraform
+uv run health
+uv run live
+uv run nudge --minutes 60 --heal
+uv run surge
+```
+
+The Terraform phase is important after credential or MCP token changes because Confluent Flink connections keep the values they were deployed with. If the Lightsail MCP token in `.env` changes but Flink's `mongodb-mcp-connection` is not refreshed, `dispatch-insert` cannot authenticate to MCP and agent dispatches will not land in `completed_actions` or `fleet.dispatch_log`.
+
 > **Tip: keep the stream flowing.** Flink processes this pipeline on event-time watermarks, so a window only closes when later events arrive. Production traffic provides that continuously. A quickstart that is idle between manual surges does not. `uv run nudge --minutes 60 --heal` simulates baseline city traffic so surge windows close on schedule and the demo stays warm. Fired a surge into a quiet pipeline? A one-shot `uv run nudge` closes the pending window.
 
 ### Generate Or Replay Data
+
+`uv run datagen` resets pipeline output collections and replays the seed data. Use it when you intentionally want a clean replay, not as the first demo-time fix. For dispatcher or MCP issues, prefer `uv run health`, `uv run deploy --from-phase terraform`, and `uv run deploy --from-phase flink_dml` first.
 
 ```bash
 # Recommended workshop path: reset pipeline and publish pre-generated data (no Docker)
